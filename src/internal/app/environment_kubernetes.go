@@ -328,8 +328,8 @@ func (k *KubernetesBackend) CopyFrom(service, src, dest string) error {
 // CopyTo and CopyFrom resolve a pod and then call these, so there is one place
 // a `kubectl cp` argument is built either way.
 func (k *KubernetesBackend) CopyToPod(pod, src, dest string) error {
-	if _, err := k.executor.runCommand("kubectl", "cp", src, k.podPath(pod, dest)); err != nil {
-		return err
+	if output, err := k.executor.runCommand("kubectl", "cp", src, k.podPath(pod, dest)); err != nil {
+		return withCommandOutput(err, output)
 	}
 
 	return nil
@@ -342,8 +342,8 @@ func (k *KubernetesBackend) podPath(pod, path string) string {
 }
 
 func (k *KubernetesBackend) CopyFromPod(pod, src, dest string) error {
-	if _, err := k.executor.runCommand("kubectl", "cp", k.podPath(pod, src), dest); err != nil {
-		return err
+	if output, err := k.executor.runCommand("kubectl", "cp", k.podPath(pod, src), dest); err != nil {
+		return withCommandOutput(err, output)
 	}
 
 	return nil
@@ -1199,8 +1199,8 @@ func (k *KubernetesBackend) CopyFromContext(ctx context.Context, timeout time.Du
 // an external database uses, where every kubectl call has to be bounded
 // (FR-025).
 func (k *KubernetesBackend) CopyFromPodContext(ctx context.Context, timeout time.Duration, pod, src, dest string) error {
-	if _, err := k.executor.runCommandContext(ctx, timeout, "kubectl", "cp", k.podPath(pod, src), dest); err != nil {
-		return err
+	if output, err := k.executor.runCommandContext(ctx, timeout, "kubectl", "cp", k.podPath(pod, src), dest); err != nil {
+		return withCommandOutput(err, output)
 	}
 
 	return nil
@@ -1215,8 +1215,8 @@ func (k *KubernetesBackend) CopyFromPodContext(ctx context.Context, timeout time
 // wedged API server leaves the deployment quiesced with nothing reporting why
 // (FR-025).
 func (k *KubernetesBackend) CopyToPodContext(ctx context.Context, timeout time.Duration, pod, src, dest string) error {
-	if _, err := k.executor.runCommandContext(ctx, timeout, "kubectl", "cp", src, k.podPath(pod, dest)); err != nil {
-		return err
+	if output, err := k.executor.runCommandContext(ctx, timeout, "kubectl", "cp", src, k.podPath(pod, dest)); err != nil {
+		return withCommandOutput(err, output)
 	}
 
 	return nil
@@ -1232,8 +1232,8 @@ func kubectlReplicaCopyArgs(namespace string, replica Replica, src, dest string)
 // the copy counterpart of ExecReplica, so a file written by an exec in that
 // replica is read back from the same container.
 func (k *KubernetesBackend) CopyFromReplica(ctx context.Context, timeout time.Duration, replica Replica, src, dest string) error {
-	if _, err := k.executor.runCommandContext(ctx, timeout, "kubectl", kubectlReplicaCopyArgs(k.namespace, replica, src, dest)...); err != nil {
-		return err
+	if output, err := k.executor.runCommandContext(ctx, timeout, "kubectl", kubectlReplicaCopyArgs(k.namespace, replica, src, dest)...); err != nil {
+		return withCommandOutput(err, output)
 	}
 	return nil
 }
