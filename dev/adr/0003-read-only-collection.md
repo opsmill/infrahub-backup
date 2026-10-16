@@ -22,7 +22,7 @@ Neither exception extends to creating or deleting objects that stand in for the 
 ## Consequences
 
 - Safe to run against a live or degraded production instance without risk of an outage attributable to the tool.
-- Kubernetes RBAC for a default collection needs only read verbs plus `create` on `pods/exec` — no permission to create, delete, or scale workloads. The two exceptions above need more: `--benchmark` creates, watches, attaches to, and deletes its own pod, and `--include-backup` patches the `deployments/scale` and `statefulsets/scale` subresources. `docs/docs/collect/kubernetes-permissions.mdx` lists the exact permissions.
+- Kubernetes RBAC for a default collection needs only read verbs plus `create` on `pods/exec` — no permission to create, delete, or scale workloads. The two exceptions above need more: `--benchmark` creates, watches, attaches to, and deletes its own pod, and `--include-backup` patches the `deployments/scale` and `statefulsets/scale` subresources when the database runs Neo4j Community. `docs/docs/collect/kubernetes-permissions.mdx` lists the exact permissions.
 - A deployment whose databases live outside the cluster gets no backup inside its bundle. That is the accepted cost: a bundle tool a customer can be handed because it provably cannot mutate their cluster is worth more than a backup collected alongside the diagnostics, and `infrahub-backup create` still takes that backup.
 - Interrupt handling is simpler: there is no workload state to restore on SIGINT, only a staging directory to clean up.
 
