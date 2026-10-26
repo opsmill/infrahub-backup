@@ -397,6 +397,7 @@ func TestCollectBundle_RegisteredPlan(t *testing.T) {
 		{Name: "telemetry", Status: collectorStatusSkipped, Reason: notDeployed},
 		{Name: "traces", Status: collectorStatusSkipped, Reason: "not requested"},
 		{Name: "metrics", Status: collectorStatusSuccess},
+		{Name: "task-manager-db-storage-breakdown", Status: collectorStatusSkipped, Reason: "not requested"},
 		{Name: "benchmark", Status: collectorStatusSkipped, Reason: "not requested"},
 		{Name: "backup", Status: collectorStatusSkipped, Reason: "not requested"},
 	}
