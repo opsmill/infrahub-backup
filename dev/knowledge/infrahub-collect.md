@@ -1,4 +1,4 @@
-<!-- Extracted from specs/003-collect-tool on 2026-07-09 -->
+<!-- Extracted from specs/003-collect-tool on 2026-07-09; updated from specs/006-taskmgr-db-storage on 2026-10-26 -->
 
 # Infrahub Collect
 
@@ -30,6 +30,7 @@ Flags and their `INFRAHUB_*` environment equivalents:
 | `--include-backup` | `false` | `INFRAHUB_INCLUDE_BACKUP` | `create` |
 | `--include-queries` | `false` | `INFRAHUB_INCLUDE_QUERIES` | `create` |
 | `--benchmark` | `false` | `INFRAHUB_BENCHMARK` | `create` |
+| `--include-task-manager-storage` | `false` | `INFRAHUB_INCLUDE_TASK_MANAGER_STORAGE` | `create` |
 | `--telemetry-days` | `30` | `INFRAHUB_TELEMETRY_DAYS` | `create` |
 | `--include-traces` | `false` | `INFRAHUB_INCLUDE_TRACES` | `create` |
 | `--traces-since` | `2h` | `INFRAHUB_TRACES_SINCE` | `create` |
@@ -55,6 +56,7 @@ bundle/
 ├── cache/                    # Redis info/clients/config(masked)/slowlog/dbsize
 ├── task-worker/<replica>/    # Prefect worker state per replica
 ├── task-manager/             # work pools, queues, flow runs (+ pending/running flow & task runs), events, automations
+├── task-manager-db/          # storage.json (every run); storage-breakdown.json (with --include-task-manager-storage)
 ├── server/                   # version, pip list, API info/config/schema, env (masked)
 ├── telemetry/                # infrahubctl telemetry export (last --telemetry-days, default 30)
 ├── traces/                   # only with --include-traces: NNNN-<traceID>.json, OTLP JSON, slowest first
@@ -86,6 +88,28 @@ Flow: one TraceQL search `{ traceDuration > <min> }` with `limit=10000` (`traces
 The filter (`collect_traces_filter.go`) is an allow-list read from the embedded `traces_attributes.json`: resource keys, keys by span name, and keys by span kind. The same file lists the keys removed on purpose. Decoding into narrow OTLP structs drops everything else (events, links, `status.message`, scopes). Tempo returns IDs in base64, which an OTLP HTTP receiver rejects (`400 length mismatch`), so the filter converts the trace, span and parent span IDs to lowercase hex; the written files then load into another Tempo with `POST /v1/traces`.
 
 With `INFRAHUB_TRACES_API_TOKEN`, the collector also reads `GET /api/troubleshooting/trace-sample-ratio` inside `infrahub-server` (Infrahub 1.12+). The token goes on the stdin of the command (`stdinExecer` → `ExecStdinContext`, a time-limited collect-only variant of `ExecWritePipe`), not on its command line. The ratio never changes the collector's status; when it is not read, the output says why.
+
+## Task manager database storage
+
+Two collectors report the storage use of the task manager database. Both run `psql` inside `task-manager-db` through `runTaskManagerDBQuery` (`collect_taskmanager_db.go`), in read-only sessions with time limits that PostgreSQL enforces ([ADR 0008](../adr/0008-database-enforced-query-limits.md)). Both are `skipped` with the reason `service not deployed; the task manager may use an external PostgreSQL server` when `task-manager-db` has no replica.
+
+- `task-manager-db-storage` runs on every `create`, right after `task-manager-state`. One catalog query (`storageQuery`, 60-second limit) writes `task-manager-db/storage.json`: the database size, when PostgreSQL last reset its statistics, and for every table in `pg_stat_user_tables` the data, index and TOAST sizes, the live and dead row estimates and the last vacuum times. Each table's total is the sum of the data, index and TOAST sizes from one set of size calls (`pg_table_size`, `pg_indexes_size`, and `pg_total_relation_size` of the TOAST table), so the parts always add up. The data size has a floor of 0, in case the TOAST table grows between two calls.
+- `task-manager-db-storage-breakdown` runs only with `--include-task-manager-storage`, first among the opt-in collectors, so before `benchmark` and `backup`; without the flag it is `skipped` with the reason `not requested`. A catalog query (`to_regclass`) finds which of the seven tables of `breakdownTables` exist, and a table that does not is recorded as `absent`. Then one query per table, `SELECT COALESCE(json_agg(b.g), '[]'::json) FROM (… GROUP BY …) b`, returns the row count and the oldest and newest timestamps of each group, with a 5-minute limit and with hash joins, merge joins and parallel workers turned off. `storage-breakdown.json` records each table's status. When a table fails, the collector returns `partial storage breakdown: <table>: <reason>; …` as a plain error that does not wrap the table's timeout, so the manifest keeps the table names ([collectors.md](../guidelines/collectors.md)).
+
+A failed storage query, or a failed catalog query of the breakdown, writes its diagnostics with the password masked to `storage.err.txt` or `storage-breakdown.err.txt`.
+
+`resolveTaskManagerDBCredentials` resolves the login once per run and caches it on the collect context for both collectors, in this order:
+
+1. `PREFECT_SERVER_DATABASE_CONNECTION_URL` or `PREFECT_API_DATABASE_CONNECTION_URL` in the operator's environment.
+2. The same variables in the `env` output of `task-manager`.
+3. `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DB` or `POSTGRES_DATABASE` in the `env` output of `task-manager-db`, used only when the user and the password are both set. Without a database variable, the database is `prefect`. This step keeps the figures available when the Prefect server is down, which is common when the database has filled its disk.
+4. The defaults of the backup tool: user `postgres`, password `prefect`, database `prefect`.
+
+The `env` output of both containers holds secrets and is never written to the bundle or the log. Only the source of the credentials is logged, at debug level.
+
+The size functions (`pg_total_relation_size`, `pg_table_size`, `pg_indexes_size`) wait behind an `ACCESS EXCLUSIVE` lock, for example during a task manager upgrade or migration, while `to_regclass` and `pg_stat_user_tables` do not. During such a lock, `task-manager-db-storage` therefore fails with `timed out after 60s`, the breakdown's catalog query still returns, and the locked table fails in the breakdown with `timed out after 300s`. The end-to-end test showed that a lock on `artifact` also makes `task-manager-state` (`prefect flow-run ls`) wait until its own 60-second limit.
+
+`INFRAHUB_TASK_MANAGER_DB_QUERY_TIMEOUT` is for tests only and is not in the user documentation. It takes a Go duration, for example `5s`, and can only lower the two limits, so the end-to-end test reaches them in seconds. A value that does not parse or is not positive is ignored with a warning.
 
 ## Manifest (`bundle_information.json`)
 
