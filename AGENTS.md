@@ -440,9 +440,11 @@ The codebase uses explicit error wrapping with `fmt.Errorf` for context. All com
 - Local filesystem bundle output under `--output-dir` (default `./infrahub_bundles`); no network egress beyond the target deployment (003-collect-tool)
 - Go 1.25.0 + no new modules; external databases reached from a transient in-namespace pod created via `kubectl` on stdin, so vendor tooling still runs in a container and the existing exec/stream/copy primitives are unchanged (007-external-database-backup)
 - Neo4j endpoint read from `INFRAHUB_DB_ADDRESS` (comma-separated `host[:port]`), `_PORT` (Bolt 7687, *not* the 6362 backup port), `_PROTOCOL`, `_TLS_*` (007-external-database-backup)
+- Go 1.25.0, no new dependency; read-only `psql` queries inside `task-manager-db` through the existing bounded `docker`/`kubectl` exec, with PostgreSQL-enforced time limits (006-taskmgr-db-storage)
 
 ## Recent Changes
 
+- 006-taskmgr-db-storage: Planned task manager database storage figures in `infrahub-collect` bundles (always-on `storage.json`, opt-in `--include-task-manager-storage` breakdown)
 - 007-external-database-backup: External Neo4j Enterprise / PostgreSQL backup and restore for Kubernetes — transient stand-in pod registered under the existing service names, endpoint discovery from in-namespace component environment, remote restore by seeding from an object-store URI
 - 003-collect-tool: Added `infrahub-collect` troubleshooting-bundle binary (collector framework, log/metrics primitives on both backends, key-name secret masking, bundle manifest)
 - 002-plakar-integration: Added kloset (Plakar core library), integration-fs (filesystem storage/exporter), cobra, logrus
