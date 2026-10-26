@@ -27,6 +27,7 @@ under `specs/archive/`.
 - [0014-separate-external-restore-authorisation.md](adr/0014-separate-external-restore-authorisation.md) - External restore needs its own authorisation; the granting channel is recorded
 - [0015-verify-by-default-external-tls.md](adr/0015-verify-by-default-external-tls.md) - External connections encrypted and verified by default, one operator opt-out
 - [0016-single-ownership-decider.md](adr/0016-single-ownership-decider.md) - One ownership decider from label evidence and release prefixes, never a bare name
+- [0008-database-enforced-query-limits.md](adr/0008-database-enforced-query-limits.md) - Task manager database queries run read-only, with time limits that PostgreSQL enforces
 
 ## Current Knowledge
 
