@@ -92,6 +92,9 @@ type collectContext struct {
 	// orchestrator moves it into that collector's manifest entry whatever the
 	// outcome (success, skipped or failed).
 	details any
+	// dbCredentials caches the task manager database login, resolved on first
+	// use by resolveTaskManagerDBCredentials, so a run looks it up once.
+	dbCredentials *taskManagerDBCredentials
 }
 
 // setArtifact hands the orchestrator a filesystem artifact reference to
