@@ -206,7 +206,7 @@ func (iops *InfrahubOps) ensurePostgresDiscovery() error {
 		return fmt.Errorf("failed to read the task-manager database connection from task-manager: %w", err)
 	}
 
-	iops.applyPrefectEndpointFrom(prefectConnectionFromEnvironment(envOut))
+	iops.applyPrefectEndpointFrom(prefectConnectionFromEnv(envOut))
 	// Recorded as read even when the deployment exports no connection URL: the
 	// question has been put, and the answer will not change within the run.
 	iops.discoveredPostgres.read = true
@@ -356,8 +356,8 @@ func (iops *InfrahubOps) fetchPostgresCredentials() error {
 // the operator's in place, and a pair the deployment never held together is
 // not recorded (see deploymentCredentialSource).
 func (iops *InfrahubOps) applyPostgresEnvironment(envOut string) {
-	connConfig := iops.applyPrefectConnection(prefectConnectionFromEnvironment(envOut))
-	if connConfig == nil || connConfig.User == "" || connConfig.Password == "" {
+	user, password, applied := iops.applyPrefectConnection(prefectConnectionFromEnv(envOut))
+	if !applied || user == "" || password == "" {
 		return
 	}
 
@@ -377,11 +377,11 @@ func (iops *InfrahubOps) applyPostgresEnvironment(envOut string) {
 	})
 }
 
-// prefectConnectionFromEnvironment picks the task-manager connection URL out of
-// an `env` dump, preferring the newest Prefect naming regardless of the order
-// the container reports its environment. It returns "" when the container
-// carries none, which every caller treats as nothing to apply.
-func prefectConnectionFromEnvironment(envOut string) string {
+// prefectConnectionFromEnv picks the task-manager connection URL out of an
+// `env` dump, preferring the newest Prefect naming regardless of the order the
+// container reports its environment. It returns "" when the container carries
+// none, which every caller treats as nothing to apply.
+func prefectConnectionFromEnv(envOut string) string {
 	connections := envValues(envOut)
 	for _, name := range prefectConnectionEnvVars {
 		if conn := connections[name]; conn != "" {
@@ -424,28 +424,51 @@ func (iops *InfrahubOps) applyPostgresDefaults() {
 // parsed, because an unreadable URL applied nothing — recording the read anyway
 // suppressed the deployment-side read that would have supplied the endpoint:
 // one typo in an operator's environment, and it was never discovered at all.
-// It returns the parsed connection, or nil when nothing was applied, so a
-// caller can tell which values this call supplied.
-func (iops *InfrahubOps) applyPrefectConnection(connStr string) *pgx.ConnConfig {
-	connConfig := parsePrefectConnection(connStr)
-	if connConfig == nil {
-		return nil
+// It returns the user and password the string carries and whether anything was
+// applied, so a caller can tell which values this call supplied.
+func (iops *InfrahubOps) applyPrefectConnection(connStr string) (user, password string, applied bool) {
+	if connStr == "" {
+		return "", "", false
 	}
 
-	if connConfig.Database != "" {
-		iops.config.PostgresDatabase = connConfig.Database
+	user, password, database, ok := parsePrefectConnection(connStr)
+	if !ok {
+		logrus.Warn("Could not parse the task-manager database connection URL")
+		return "", "", false
 	}
-	if connConfig.User != "" {
-		iops.config.PostgresUsername = connConfig.User
+
+	if database != "" {
+		iops.config.PostgresDatabase = database
 	}
-	if connConfig.Password != "" {
-		iops.config.PostgresPassword = connConfig.Password
+	if user != "" {
+		iops.config.PostgresUsername = user
+	}
+	if password != "" {
+		iops.config.PostgresPassword = password
 	}
 
 	iops.applyPrefectEndpoint(connStr)
 	iops.discoveredPostgres.read = true
 
-	return connConfig
+	return user, password, true
+}
+
+// parsePrefectConnection extracts the user, password and database from a
+// Prefect database connection string. The SQLAlchemy driver suffix
+// (postgresql+asyncpg://) is normalized to postgres:// first so pgx accepts it.
+// ok is false for an empty or unparsable string. The parse error is not
+// returned: pgx redacts the password from its error text but keeps the user and
+// host, and the collect path logs no credential value.
+func parsePrefectConnection(connStr string) (user, password, database string, ok bool) {
+	if connStr == "" {
+		return "", "", "", false
+	}
+
+	connConfig, err := pgx.ParseConfig(normalizePrefectConnection(connStr))
+	if err != nil {
+		return "", "", "", false
+	}
+	return connConfig.User, connConfig.Password, connConfig.Database, true
 }
 
 // applyPrefectEndpointFrom applies only where the task-manager database lives,
@@ -456,8 +479,10 @@ func (iops *InfrahubOps) applyPrefectEndpointFrom(connStr string) {
 	// Parsed first and then read for its endpoint: a string pgx cannot read is
 	// not a connection URL, and scraping a host out of one anyway would adopt
 	// text that means nothing.
-	if parsePrefectConnection(connStr) != nil {
+	if _, _, _, ok := parsePrefectConnection(connStr); ok {
 		iops.applyPrefectEndpoint(connStr)
+	} else if connStr != "" {
+		logrus.Warn("Could not parse the task-manager database connection URL")
 	}
 }
 
@@ -632,22 +657,6 @@ func statedPort(text string) int {
 	}
 
 	return port
-}
-
-// parsePrefectConnection reads a Prefect connection URL, returning nil for an
-// absent or unreadable one so every caller has a single thing to check.
-func parsePrefectConnection(connStr string) *pgx.ConnConfig {
-	if connStr == "" {
-		return nil
-	}
-
-	connConfig, err := pgx.ParseConfig(normalizePrefectConnection(connStr))
-	if err != nil {
-		logrus.Warnf("Could not parse the task-manager database connection URL: %v", err)
-		return nil
-	}
-
-	return connConfig
 }
 
 // normalizePrefectConnection rewrites the driver-qualified schemes Prefect
