@@ -363,7 +363,7 @@ func TestApplyPrefectEndpointAdoptsOnlyAStatedHost(t *testing.T) {
 	t.Run("a port outside the usable range is not stated", func(t *testing.T) {
 		iops := newTestOps()
 		iops.discoveredPostgres.ClientPort = 5432
-		iops.applyPrefectEndpoint("postgres://prefect:pw@pg.example.com/prefect?port=0")
+		iops.applyPrefectEndpointFrom(prefectConnectionEnvVars[0], "postgres://prefect:pw@pg.example.com/prefect?port=0")
 
 		if iops.discoveredPostgres.ClientPort != 5432 {
 			t.Errorf("discovered client port = %d, want the previous value left alone", iops.discoveredPostgres.ClientPort)
@@ -507,8 +507,8 @@ func TestStatedPrefectSSLRootCert(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, _, got := statedPrefectConnection(tt.connStr); got != tt.want {
-				t.Errorf("statedPrefectConnection(%q) CA = %q, want %q", tt.connStr, got, tt.want)
+			if conn, _ := parsePrefectConnection(tt.connStr); conn.caFile != tt.want {
+				t.Errorf("parsePrefectConnection(%q) CA = %q, want %q", tt.connStr, conn.caFile, tt.want)
 			}
 		})
 	}
@@ -517,7 +517,7 @@ func TestStatedPrefectSSLRootCert(t *testing.T) {
 	// step that was missing: the CA was read into a log string and nowhere else.
 	t.Run("the discovered authority reaches the configuration", func(t *testing.T) {
 		iops := newTestOps()
-		iops.applyPrefectEndpoint("postgres://prefect:pw@pg.example.com:6432/prefect?sslrootcert=/etc/ssl/pg-ca.pem")
+		iops.applyPrefectEndpointFrom(prefectConnectionEnvVars[0], "postgres://prefect:pw@pg.example.com:6432/prefect?sslrootcert=/etc/ssl/pg-ca.pem")
 
 		if got := iops.config.ExternalDB.PostgresTLS.CAFile; got != "/etc/ssl/pg-ca.pem" {
 			t.Errorf("ExternalDB.PostgresTLS.CAFile = %q, want the authority the deployment states", got)
@@ -609,8 +609,8 @@ func TestStatedKeywordFields(t *testing.T) {
 
 	// A string libpq would refuse states nothing: a truncated path is worse
 	// than none, because the run would then verify against the wrong file.
-	if host, port, caFile := statedPrefectConnection("host=pg.example.com port=6432 sslrootcert='/etc/ssl/ca.crt"); host != "" || port != 0 || caFile != "" {
-		t.Errorf("statedPrefectConnection() = %q, %d, %q; want nothing stated for an unterminated quote", host, port, caFile)
+	if conn, err := parsePrefectConnection("host=pg.example.com port=6432 sslrootcert='/etc/ssl/ca.crt"); err == nil || conn != (prefectConnection{}) {
+		t.Errorf("parsePrefectConnection() = %+v, %v; want nothing stated and an error for an unterminated quote", conn, err)
 	}
 }
 
@@ -669,7 +669,7 @@ func TestPrefectConnectionFromEnv(t *testing.T) {
 }
 
 // unparsablePrefectPassword holds an unencoded "#", so a connection URL with
-// it does not parse, and pgx's parse error quotes the part before the "#"
+// it does not parse, and Go's parse error quotes the part before the "#"
 // (`invalid port ":Kx9q" after host`). Both parts are words of no other text,
 // so finding either in a warning means the password leaked.
 const unparsablePrefectPassword = "Kx9q#Wz3v"
@@ -784,7 +784,7 @@ func TestParsePrefectConnection(t *testing.T) {
 		user     string
 		password string
 		database string
-		ok       bool
+		wantErr  string
 	}{
 		{
 			name:     "async driver suffix",
@@ -792,7 +792,6 @@ func TestParsePrefectConnection(t *testing.T) {
 			user:     "prefect",
 			password: "secret",
 			database: "prefect",
-			ok:       true,
 		},
 		{
 			name:     "plain postgres scheme",
@@ -800,30 +799,54 @@ func TestParsePrefectConnection(t *testing.T) {
 			user:     "owner",
 			password: "s3cr3t",
 			database: "server",
-			ok:       true,
+		},
+		{
+			name:     "percent-encoded password",
+			connStr:  "postgresql+asyncpg://owner:p%40ss%2Fw%23rd%25@db:5432/prefect",
+			user:     "owner",
+			password: "p@ss/w#rd%",
+			database: "prefect",
+		},
+		{
+			name:     "query parameters are ignored",
+			connStr:  "postgres://prefect:secret@task-manager-db:5432/prefect?sslmode=disable",
+			user:     "prefect",
+			password: "secret",
+			database: "prefect",
+		},
+		{
+			name:    "URL without a login or a database leaves them empty",
+			connStr: "postgresql+asyncpg://task-manager-db:5432",
 		},
 		{
 			name:    "invalid port",
 			connStr: "postgresql+asyncpg://prefect:secret@task-manager-db:badport/prefect",
+			wantErr: "the text after the host name is not a port number",
 		},
 		{
-			name:    "invalid sslmode",
-			connStr: "postgres://prefect:secret@task-manager-db:5432/prefect?sslmode=bogus",
+			name:    "not a PostgreSQL URL",
+			connStr: "sqlite+aiosqlite:///var/lib/prefect/prefect.db",
+			wantErr: "the URL does not start with postgresql:// or postgres://",
 		},
 		{
 			name:    "empty string",
 			connStr: "",
+			wantErr: "the URL does not start with postgresql:// or postgres://",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			user, password, database, ok := parsePrefectConnection(tt.connStr)
-			if ok != tt.ok {
-				t.Fatalf("ok = %v, want %v", ok, tt.ok)
-			}
-			if !tt.ok {
+			conn, err := parsePrefectConnection(tt.connStr)
+			user, password, database := conn.user, conn.password, conn.database
+			if tt.wantErr != "" {
+				if err == nil || !strings.HasPrefix(err.Error(), tt.wantErr) {
+					t.Fatalf("error = %v, want one starting with %q", err, tt.wantErr)
+				}
 				return
+			}
+			if err != nil {
+				t.Fatalf("error = %v, want none", err)
 			}
 			if user != tt.user {
 				t.Errorf("user = %q, want %q", user, tt.user)
@@ -833,6 +856,55 @@ func TestParsePrefectConnection(t *testing.T) {
 			}
 			if database != tt.database {
 				t.Errorf("database = %q, want %q", database, tt.database)
+			}
+		})
+	}
+}
+
+// TestParsePrefectConnection_IgnoresOperatorPostgresEnv checks that a part
+// the URL leaves out stays empty: nothing comes from the PostgreSQL variables,
+// password file or service file of the machine that runs the tool.
+func TestParsePrefectConnection_IgnoresOperatorPostgresEnv(t *testing.T) {
+	t.Setenv("PGUSER", "op-user")
+	t.Setenv("PGPASSWORD", "op-password")
+	t.Setenv("PGDATABASE", "op-database")
+	t.Setenv("PGSERVICE", "op-service")
+	t.Setenv("PGPASSFILE", "/nonexistent/pgpass")
+
+	conn, err := parsePrefectConnection("postgresql+asyncpg://task-manager-db:5432")
+	user, password, database := conn.user, conn.password, conn.database
+	if err != nil || user != "" || password != "" || database != "" {
+		t.Errorf("parsePrefectConnection() = %q, %q, %q, %v, want empty parts and no error", user, password, database, err)
+	}
+}
+
+// TestParsePrefectConnection_ErrorQuotesNoPart checks that each problem is
+// named, and that the error quotes no part of the URL, which holds the
+// password.
+func TestParsePrefectConnection_ErrorQuotesNoPart(t *testing.T) {
+	tests := []struct {
+		name     string
+		password string
+		wantErr  string
+	}{
+		{name: "unencoded hash", password: unparsablePrefectPassword, wantErr: "the text after the host name is not a port number"},
+		{name: "unencoded slash", password: "Kx9q/Wz3v", wantErr: "the text after the host name is not a port number"},
+		{name: "percent sign without two hexadecimal digits", password: "Kx9q%zzWz3v", wantErr: "a % sign is not followed by two hexadecimal digits"},
+		{name: "unexpanded variable reference", password: "${PREFECT_API_DATABASE_PASSWORD}", wantErr: "the user name or password holds a character that is not allowed"},
+		{name: "space", password: "Kx9q Wz3v", wantErr: "the user name or password holds a character that is not allowed"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			url := unparsablePrefectURL(tt.password)
+			_, err := parsePrefectConnection(url)
+			if err == nil || !strings.HasPrefix(err.Error(), tt.wantErr) {
+				t.Fatalf("error = %v, want one starting with %q", err, tt.wantErr)
+			}
+			parts := strings.FieldsFunc(tt.password, func(r rune) bool { return strings.ContainsRune("#/% ${}", r) })
+			for _, secret := range slices.Concat([]string{url, tt.password}, parts) {
+				if strings.Contains(err.Error(), secret) {
+					t.Errorf("error %q holds %q from the connection URL", err.Error(), secret)
+				}
 			}
 		})
 	}

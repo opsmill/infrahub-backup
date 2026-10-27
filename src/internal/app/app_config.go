@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -9,7 +10,6 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/sirupsen/logrus"
 )
 
@@ -297,6 +297,12 @@ func envValues(envOut string) map[string]string {
 	return values
 }
 
+// envOutputValue returns the value of the variable name in `env` output, or ""
+// when it is not set.
+func envOutputValue(envOutput, name string) string {
+	return envValues(envOutput)[name]
+}
+
 // parseDeploymentBool reads a boolean setting as the deployment wrote it,
 // keeping the current value and warning when the text is not a boolean: a
 // setting nobody can read is not evidence for either answer, and quietly
@@ -435,56 +441,36 @@ func (iops *InfrahubOps) applyPrefectConnection(name, source, connStr string) (u
 		return "", "", false
 	}
 
-	user, password, database, ok := parsePrefectConnection(connStr)
-	if !ok {
-		warnUnparsablePrefectConnection(name, source)
+	conn, err := parsePrefectConnection(connStr)
+	if err != nil {
+		warnUnparsablePrefectConnection(name, source, err)
 		return "", "", false
 	}
 
-	if database != "" {
-		iops.config.PostgresDatabase = database
+	if conn.database != "" {
+		iops.config.PostgresDatabase = conn.database
 	}
-	if user != "" {
-		iops.config.PostgresUsername = user
+	if conn.user != "" {
+		iops.config.PostgresUsername = conn.user
 	}
-	if password != "" {
-		iops.config.PostgresPassword = password
+	if conn.password != "" {
+		iops.config.PostgresPassword = conn.password
 	}
 
-	iops.applyPrefectEndpoint(connStr)
+	iops.applyPrefectEndpoint(conn)
 	iops.discoveredPostgres.read = true
 
-	return user, password, true
+	return conn.user, conn.password, true
 }
 
 // warnUnparsablePrefectConnection reports that the Prefect connection URL in
-// the variable name, found in source, does not parse and is ignored. An
-// operator who sets the URL to fix a rejected login learns this only from the
-// warning, as no flag turns on debug logging. The warning names the variable
-// and the source only: the URL holds the password, and the parse error can
-// quote part of it.
-func warnUnparsablePrefectConnection(name, source string) {
-	logrus.Warnf("Ignoring %s from the %s: not a valid PostgreSQL URL; percent-encode special characters in the password", name, source)
-}
-
-// parsePrefectConnection extracts the user, password and database from a
-// Prefect database connection string. The SQLAlchemy driver suffix
-// (postgresql+asyncpg://) is normalized to postgres:// first so pgx accepts it.
-// ok is false for an empty or unparsable string. The parse error is not
-// returned: pgx redacts the password in the URL it quotes, but the cause it
-// adds can quote part of the password, for example `invalid port ":pa" after
-// host` for a password that starts with "pa" followed by an unencoded "#" or
-// "/".
-func parsePrefectConnection(connStr string) (user, password, database string, ok bool) {
-	if connStr == "" {
-		return "", "", "", false
-	}
-
-	connConfig, err := pgx.ParseConfig(normalizePrefectConnection(connStr))
-	if err != nil {
-		return "", "", "", false
-	}
-	return connConfig.User, connConfig.Password, connConfig.Database, true
+// the variable name, found in source, does not parse and is ignored, and why.
+// An operator who sets the URL to fix a rejected login learns this only from
+// the warning, as no flag turns on debug logging. The warning never quotes the
+// URL, which holds the password: err is a parsePrefectConnection error, which
+// names the problem only.
+func warnUnparsablePrefectConnection(name, source string, err error) {
+	logrus.Warnf("Ignoring %s from the %s: not a valid PostgreSQL URL: %v", name, source, err)
 }
 
 // applyPrefectEndpointFrom applies only where the task-manager database lives,
@@ -497,15 +483,15 @@ func (iops *InfrahubOps) applyPrefectEndpointFrom(name, connStr string) {
 		return
 	}
 
-	// Parsed first and then read for its endpoint: a string pgx cannot read is
-	// not a connection URL, and scraping a host out of one anyway would adopt
-	// text that means nothing.
-	if _, _, _, ok := parsePrefectConnection(connStr); !ok {
-		warnUnparsablePrefectConnection(name, dbCredentialsFromTaskManager)
+	// A string that does not parse is not a connection URL, and scraping a
+	// host out of one anyway would adopt text that means nothing.
+	conn, err := parsePrefectConnection(connStr)
+	if err != nil {
+		warnUnparsablePrefectConnection(name, dbCredentialsFromTaskManager, err)
 		return
 	}
 
-	iops.applyPrefectEndpoint(connStr)
+	iops.applyPrefectEndpoint(conn)
 }
 
 // applyPrefectEndpoint records where the task-manager database lives. The host
@@ -514,73 +500,136 @@ func (iops *InfrahubOps) applyPrefectEndpointFrom(name, connStr string) {
 // one is discoverable from exactly here (research R4). Kept as discovered rather
 // than as the configured address, so --postgres-address still wins over them.
 //
-// It reads the connection string rather than pgx's parse of it, and that is the
-// whole of the difference. pgx.ParseConfig fills a Host and Port it was not
-// given, from libpq's own defaults: PGHOST and PGPORT out of the *operator's*
-// environment, and failing those a local socket directory. So a URL that states
-// no host — `postgres:///prefect`, which the operator's own PGHOST completes for
-// them every day — made the discovered "external database" the machine the tool
-// happens to be running on. The restore path writes into what discovery
-// resolved. The `!= ""` and `!= 0` guards below could never fire on the pgx
-// values, because pgx always supplies both.
-func (iops *InfrahubOps) applyPrefectEndpoint(connStr string) {
-	host, port, caFile := statedPrefectConnection(connStr)
-	if host != "" {
-		iops.discoveredPostgres.Address = host
+// It takes only what the connection string states (see parsePrefectConnection).
+// pgx.ParseConfig, which read these values before, fills a Host and Port it was
+// not given from libpq's own defaults: PGHOST and PGPORT out of the
+// *operator's* environment, and failing those a local socket directory. So a
+// URL that states no host — `postgres:///prefect`, which the operator's own
+// PGHOST completes for them every day — made the discovered "external
+// database" the machine the tool happens to be running on. The restore path
+// writes into what discovery resolved.
+func (iops *InfrahubOps) applyPrefectEndpoint(conn prefectConnection) {
+	if conn.host != "" {
+		iops.discoveredPostgres.Address = conn.host
 	}
-	if port != 0 {
-		iops.discoveredPostgres.ClientPort = port
+	if conn.port != 0 {
+		iops.discoveredPostgres.ClientPort = conn.port
 	}
-	if caFile != "" {
-		iops.config.ExternalDB.PostgresTLS.CAFile = caFile
+	if conn.caFile != "" {
+		iops.config.ExternalDB.PostgresTLS.CAFile = conn.caFile
 	}
 }
 
-// statedPrefectConnection returns what a connection string itself states — the
-// host and port the database is at, and the certificate authority it names —
-// and nothing else: an empty host means the string named none, not that the
-// database is somewhere convenient.
+// prefectConnection is what a Prefect connection string itself states: the
+// login, the database, the host and port the database is at, and the
+// certificate authority it names. An empty field means the string named none,
+// not that the value is somewhere convenient.
+type prefectConnection struct {
+	user     string
+	password string
+	database string
+	host     string
+	port     int
+	caFile   string
+}
+
+// parsePrefectConnection reads a Prefect database connection string, such as
+// postgresql+asyncpg://<user>:<password>@<host>:<port>/<database>, in both
+// shapes libpq accepts, because both reach here: the URL form the deployment
+// writes, including its query parameters (`?host=/var/run/postgresql`), and the
+// keyword form an operator may have in their environment.
 //
-// Both shapes libpq accepts are read, because both reach here — the URL form
-// the deployment writes, including the query-parameter form a socket directory
-// takes (`postgres:///prefect?host=/var/run/postgresql`), and the keyword form
-// an operator may have in their environment. One parse yields all three
-// values; the endpoint and the CA used to be read by two functions that parsed
-// the same string twice.
-func statedPrefectConnection(connStr string) (host string, port int, caFile string) {
+// It reads the string only: a part the string leaves out is returned empty,
+// and nothing is taken from PGUSER, PGPASSWORD, PGDATABASE, PGHOST, PGPORT,
+// ~/.pgpass or the operating-system user of the machine that runs the tool.
+//
+// The error names what does not parse without quoting the string, because
+// Go's parse errors can quote part of the password: `invalid port ":pa" after
+// host` for a password that starts with "pa" followed by an unencoded "#" or
+// "/".
+func parsePrefectConnection(connStr string) (prefectConnection, error) {
 	trimmed := normalizePrefectConnection(connStr)
 	if trimmed == "" {
-		return "", 0, ""
+		return prefectConnection{}, errNotAPostgresURL
 	}
+
 	if !strings.Contains(trimmed, "://") {
 		fields, err := statedKeywordFields(trimmed)
 		if err != nil {
-			// A string libpq itself would refuse states nothing this run can
-			// trust: reading part of it would discover a truncated host or
-			// certificate path rather than the one the deployment uses.
-			logrus.Warnf("Could not read the task-manager database connection string: %v", err)
-
-			return "", 0, ""
+			return prefectConnection{}, err
 		}
 
-		return fields["host"], statedPort(fields["port"]), fields["sslrootcert"]
+		return prefectConnection{
+			user:     fields["user"],
+			password: fields["password"],
+			database: fields["dbname"],
+			host:     fields["host"],
+			port:     statedPort(fields["port"]),
+			caFile:   fields["sslrootcert"],
+		}, nil
 	}
 
 	parsed, err := url.Parse(trimmed)
 	if err != nil {
-		return "", 0, ""
+		return prefectConnection{}, errors.New(prefectConnectionParseProblem(err))
+	}
+	if !strings.HasPrefix(parsed.Scheme, "postgres") {
+		return prefectConnection{}, errNotAPostgresURL
 	}
 
+	// libpq reads every keyword from the query too, where the URL's own parts
+	// leave it out.
 	query := parsed.Query()
-	host, port = parsed.Hostname(), statedPort(parsed.Port())
-	if host == "" {
-		host = strings.TrimSpace(query.Get("host"))
+	conn := prefectConnection{
+		database: strings.TrimPrefix(parsed.Path, "/"),
+		host:     parsed.Hostname(),
+		port:     statedPort(parsed.Port()),
+		caFile:   strings.TrimSpace(query.Get("sslrootcert")),
 	}
-	if port == 0 {
-		port = statedPort(query.Get("port"))
+	if parsed.User != nil {
+		conn.user = parsed.User.Username()
+		conn.password, _ = parsed.User.Password()
+	}
+	if conn.user == "" {
+		conn.user = query.Get("user")
+	}
+	if conn.password == "" {
+		conn.password = query.Get("password")
+	}
+	if conn.database == "" {
+		conn.database = query.Get("dbname")
+	}
+	if conn.host == "" {
+		conn.host = strings.TrimSpace(query.Get("host"))
+	}
+	if conn.port == 0 {
+		conn.port = statedPort(query.Get("port"))
 	}
 
-	return host, port, strings.TrimSpace(query.Get("sslrootcert"))
+	return conn, nil
+}
+
+// errNotAPostgresURL is the parse error of a string that is neither a
+// PostgreSQL URL nor a keyword/value connection string.
+var errNotAPostgresURL = errors.New("the URL does not start with postgresql:// or postgres://")
+
+// prefectConnectionParseProblem names the part of a connection URL that
+// url.Parse rejected, in words that quote no part of the URL.
+func prefectConnectionParseProblem(err error) string {
+	var escapeErr url.EscapeError
+	var hostErr url.InvalidHostError
+	switch {
+	case errors.As(err, &escapeErr):
+		return "a % sign is not followed by two hexadecimal digits; write a % in the password as %25"
+	case errors.As(err, &hostErr):
+		return "the host name holds a character that is not allowed"
+	case strings.Contains(err.Error(), "invalid userinfo"):
+		return "the user name or password holds a character that is not allowed, or a ${...} reference; percent-encode special characters in the password"
+	case strings.Contains(err.Error(), "invalid port"):
+		return "the text after the host name is not a port number, as when the password holds an unencoded / or #; percent-encode special characters in the password"
+	default:
+		return "the URL does not parse"
+	}
 }
 
 // statedKeywordFields parses the keyword/value connection form —
@@ -591,7 +640,9 @@ func statedPrefectConnection(connStr string) (host string, port int, caFile stri
 // backslash. Keywords are lower-cased.
 //
 // A string libpq would refuse is an error rather than a partial result: a
-// keyword with no `=` after it, or a quoted value that is never closed.
+// keyword with no `=` after it, or a quoted value that is never closed. The
+// error quotes no keyword, because a password with an unquoted space makes
+// part of the password read as one.
 func statedKeywordFields(connStr string) (map[string]string, error) {
 	fields := map[string]string{}
 	input := []rune(connStr)
@@ -615,12 +666,12 @@ func statedKeywordFields(connStr string) (map[string]string, error) {
 		}
 		key := string(input[keyStart:i])
 		if key == "" {
-			return nil, fmt.Errorf("a value with no keyword before its \"=\" in the keyword/value connection string")
+			return nil, errors.New("a value with no keyword before its \"=\" in the keyword/value connection string")
 		}
 
 		skipSpace()
 		if i >= len(input) || input[i] != '=' {
-			return nil, fmt.Errorf("missing \"=\" after %q in the keyword/value connection string", key)
+			return nil, errors.New("missing \"=\" after a keyword in the keyword/value connection string")
 		}
 		i++
 		skipSpace()
@@ -649,7 +700,7 @@ func statedKeywordFields(connStr string) (map[string]string, error) {
 				}
 			}
 			if !closed {
-				return nil, fmt.Errorf("unterminated quoted value for %q in the keyword/value connection string", key)
+				return nil, errors.New("unterminated quoted value in the keyword/value connection string")
 			}
 		} else {
 			for i < len(input) && !unicode.IsSpace(input[i]) {
