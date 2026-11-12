@@ -28,6 +28,7 @@ under `specs/archive/`.
 - [0015-verify-by-default-external-tls.md](adr/0015-verify-by-default-external-tls.md) - External connections encrypted and verified by default, one operator opt-out
 - [0016-single-ownership-decider.md](adr/0016-single-ownership-decider.md) - One ownership decider from label evidence and release prefixes, never a bare name
 - [0008-database-enforced-query-limits.md](adr/0008-database-enforced-query-limits.md) - Task manager database queries run read-only, with time limits that PostgreSQL enforces
+- [0009-postgresql-access-through-psql-in-task-manager-db.md](adr/0009-postgresql-access-through-psql-in-task-manager-db.md) - PostgreSQL is reached only through `psql`, `pg_dump` and `pg_restore` inside `task-manager-db`; no database client
 
 ## Current Knowledge
 
