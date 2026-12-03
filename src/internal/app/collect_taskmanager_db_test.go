@@ -74,7 +74,7 @@ func TestResolveTaskManagerDBCredentials(t *testing.T) {
 		{
 			name:        "operator environment wins",
 			operatorEnv: map[string]string{"PREFECT_SERVER_DATABASE_CONNECTION_URL": "postgresql+asyncpg://op-owner:op-secret@db:5432/op-db"},
-			env:         map[string]envExecResponse{"task-manager": taskManagerEnv, taskManagerDBService: databaseEnv},
+			env:         map[string]envExecResponse{"task-manager": taskManagerEnv, serviceTaskManagerDB: databaseEnv},
 			want:        taskManagerDBCredentials{user: "op-owner", password: "op-secret", database: "op-db", source: dbCredentialsFromOperator},
 			wantCalls:   map[string]int{},
 		},
@@ -94,7 +94,7 @@ func TestResolveTaskManagerDBCredentials(t *testing.T) {
 		},
 		{
 			name:      "task-manager environment",
-			env:       map[string]envExecResponse{"task-manager": taskManagerEnv, taskManagerDBService: databaseEnv},
+			env:       map[string]envExecResponse{"task-manager": taskManagerEnv, serviceTaskManagerDB: databaseEnv},
 			want:      taskManagerDBCredentials{user: "tm-owner", password: "tm-secret", database: "tm-db", source: dbCredentialsFromTaskManager},
 			wantCalls: map[string]int{"task-manager": 1},
 		},
@@ -106,63 +106,63 @@ func TestResolveTaskManagerDBCredentials(t *testing.T) {
 		},
 		{
 			name:      "task-manager exec fails: task-manager-db with POSTGRES_DB",
-			env:       map[string]envExecResponse{"task-manager": execFailed, taskManagerDBService: databaseEnv},
+			env:       map[string]envExecResponse{"task-manager": execFailed, serviceTaskManagerDB: databaseEnv},
 			want:      taskManagerDBCredentials{user: "db-owner", password: "db-secret", database: "db-name", source: dbCredentialsFromDatabase},
-			wantCalls: map[string]int{"task-manager": 1, taskManagerDBService: 1},
+			wantCalls: map[string]int{"task-manager": 1, serviceTaskManagerDB: 1},
 		},
 		{
 			name: "task-manager exec fails: task-manager-db with POSTGRES_DATABASE",
 			env: map[string]envExecResponse{
 				"task-manager":       execFailed,
-				taskManagerDBService: {output: "POSTGRES_USER=prefect\nPOSTGRES_PASSWORD=helm-secret\nPOSTGRES_DATABASE=prefect-helm\n"},
+				serviceTaskManagerDB: {output: "POSTGRES_USER=prefect\nPOSTGRES_PASSWORD=helm-secret\nPOSTGRES_DATABASE=prefect-helm\n"},
 			},
 			want:      taskManagerDBCredentials{user: "prefect", password: "helm-secret", database: "prefect-helm", source: dbCredentialsFromDatabase},
-			wantCalls: map[string]int{"task-manager": 1, taskManagerDBService: 1},
+			wantCalls: map[string]int{"task-manager": 1, serviceTaskManagerDB: 1},
 		},
 		{
 			name: "task-manager-db without a database name takes the database named after the user",
 			env: map[string]envExecResponse{
 				"task-manager":       execFailed,
-				taskManagerDBService: {output: "POSTGRES_USER=db-owner\nPOSTGRES_PASSWORD=db-secret\n"},
+				serviceTaskManagerDB: {output: "POSTGRES_USER=db-owner\nPOSTGRES_PASSWORD=db-secret\n"},
 			},
 			want:      taskManagerDBCredentials{user: "db-owner", password: "db-secret", database: "db-owner", source: dbCredentialsFromDatabase},
-			wantCalls: map[string]int{"task-manager": 1, taskManagerDBService: 1},
+			wantCalls: map[string]int{"task-manager": 1, serviceTaskManagerDB: 1},
 		},
 		{
 			name: "task-manager without a connection URL: task-manager-db",
 			env: map[string]envExecResponse{
 				"task-manager":       {output: "PATH=/usr/bin\nPREFECT_API_URL=http://localhost:4200/api\n"},
-				taskManagerDBService: databaseEnv,
+				serviceTaskManagerDB: databaseEnv,
 			},
 			want:      taskManagerDBCredentials{user: "db-owner", password: "db-secret", database: "db-name", source: dbCredentialsFromDatabase},
-			wantCalls: map[string]int{"task-manager": 1, taskManagerDBService: 1},
+			wantCalls: map[string]int{"task-manager": 1, serviceTaskManagerDB: 1},
 		},
 		{
 			name: "task-manager-db user without a password keeps the user and takes the default password",
 			env: map[string]envExecResponse{
 				"task-manager":       execFailed,
-				taskManagerDBService: {output: "POSTGRES_USER=db-owner\nPOSTGRES_PASSWORD_FILE=/run/secrets/pg\nPOSTGRES_DB=db-name\n"},
+				serviceTaskManagerDB: {output: "POSTGRES_USER=db-owner\nPOSTGRES_PASSWORD_FILE=/run/secrets/pg\nPOSTGRES_DB=db-name\n"},
 			},
 			want:      taskManagerDBCredentials{user: "db-owner", password: defaultPostgresPassword, database: "db-name", source: dbCredentialsFromDatabase},
-			wantCalls: map[string]int{"task-manager": 1, taskManagerDBService: 1},
+			wantCalls: map[string]int{"task-manager": 1, serviceTaskManagerDB: 1},
 		},
 		{
 			name: "task-manager-db password without a user logs in as postgres to the postgres database",
 			env: map[string]envExecResponse{
 				"task-manager":       execFailed,
-				taskManagerDBService: {output: "POSTGRES_PASSWORD=db-secret\n"},
+				serviceTaskManagerDB: {output: "POSTGRES_PASSWORD=db-secret\n"},
 			},
 			want:      taskManagerDBCredentials{user: "postgres", password: "db-secret", database: "postgres", source: dbCredentialsFromDatabase},
-			wantCalls: map[string]int{"task-manager": 1, taskManagerDBService: 1},
+			wantCalls: map[string]int{"task-manager": 1, serviceTaskManagerDB: 1},
 		},
 		{
 			name: "task-manager-db without a user or a password falls through to the defaults",
 			env: map[string]envExecResponse{
 				"task-manager":       execFailed,
-				taskManagerDBService: {output: "POSTGRES_DB=db-name\n"},
+				serviceTaskManagerDB: {output: "POSTGRES_DB=db-name\n"},
 			},
 			want:      taskManagerDBCredentials{user: defaultPostgresUsername, password: defaultPostgresPassword, database: defaultPostgresDatabase, source: dbCredentialsFromDefaults},
-			wantCalls: map[string]int{"task-manager": 1, taskManagerDBService: 1},
+			wantCalls: map[string]int{"task-manager": 1, serviceTaskManagerDB: 1},
 		},
 		{
 			name: "task-manager URL without a login takes the defaults, not the operator's PostgreSQL variables",
@@ -176,9 +176,9 @@ func TestResolveTaskManagerDBCredentials(t *testing.T) {
 		},
 		{
 			name:      "both execs fail: defaults",
-			env:       map[string]envExecResponse{"task-manager": execFailed, taskManagerDBService: execFailed},
+			env:       map[string]envExecResponse{"task-manager": execFailed, serviceTaskManagerDB: execFailed},
 			want:      taskManagerDBCredentials{user: defaultPostgresUsername, password: defaultPostgresPassword, database: defaultPostgresDatabase, source: dbCredentialsFromDefaults},
-			wantCalls: map[string]int{"task-manager": 1, taskManagerDBService: 1},
+			wantCalls: map[string]int{"task-manager": 1, serviceTaskManagerDB: 1},
 		},
 	}
 
@@ -223,7 +223,7 @@ func TestResolveTaskManagerDBCredentials_ResolvesOncePerRun(t *testing.T) {
 			name: "every step tried before the defaults",
 			env: map[string]envExecResponse{
 				"task-manager":       {err: errors.New("exit status 1")},
-				taskManagerDBService: {output: "PATH=/usr/bin\n"},
+				serviceTaskManagerDB: {output: "PATH=/usr/bin\n"},
 			},
 		},
 	}
@@ -260,7 +260,7 @@ func TestResolveTaskManagerDBCredentials_LogsSourceOnly(t *testing.T) {
 	t.Setenv("PREFECT_SERVER_DATABASE_CONNECTION_URL", "postgres://op-owner:op-secret@db:badport/op-db")
 	backend := newEnvExecBackend(map[string]envExecResponse{
 		"task-manager":       {output: "PREFECT_API_DATABASE_CONNECTION_URL=postgres://tm-owner:tm-secret@db:badport/tm-db\n"},
-		taskManagerDBService: {output: "POSTGRES_USER=db-owner\nPOSTGRES_PASSWORD=db-secret\nPOSTGRES_DB=db-name\n"},
+		serviceTaskManagerDB: {output: "POSTGRES_USER=db-owner\nPOSTGRES_PASSWORD=db-secret\nPOSTGRES_DB=db-name\n"},
 	})
 	cc := &collectContext{ctx: context.Background(), backend: backend, bundleDir: t.TempDir()}
 
@@ -331,7 +331,7 @@ func TestResolveTaskManagerDBCredentials_WarnsOnUnparsableURL(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			url := unparsablePrefectURL(tt.password)
 			clearOperatorPrefectEnv(t)
-			env := map[string]envExecResponse{"task-manager": taskManagerEnv, taskManagerDBService: databaseEnv}
+			env := map[string]envExecResponse{"task-manager": taskManagerEnv, serviceTaskManagerDB: databaseEnv}
 			if tt.source == dbCredentialsFromOperator {
 				t.Setenv(tt.variable, url)
 			} else {
@@ -827,8 +827,8 @@ func TestRunTaskManagerDBQuery_ExecArguments(t *testing.T) {
 
 			call := backend.calls[0]
 			wantCommand, wantEnv, wantStdin := buildPsqlCommand(creds, tt.query)
-			if call.service != taskManagerDBService {
-				t.Errorf("service = %q, want %q", call.service, taskManagerDBService)
+			if call.service != serviceTaskManagerDB {
+				t.Errorf("service = %q, want %q", call.service, serviceTaskManagerDB)
 			}
 			if call.timeout != tt.wantBound {
 				t.Errorf("exec bound = %s, want the limit plus %s: %s", call.timeout, collectDBQueryGrace, tt.wantBound)
@@ -1070,7 +1070,7 @@ func TestRunTaskManagerDBQuery_BackendWithoutBoundedExec(t *testing.T) {
 
 func TestSkipWhenTaskManagerDBAbsent(t *testing.T) {
 	withReplica := newFakeCollectBackend()
-	withReplica.replicas[taskManagerDBService] = []Replica{{Service: taskManagerDBService, Container: "task-manager-db-1"}}
+	withReplica.replicas[serviceTaskManagerDB] = []Replica{{Service: serviceTaskManagerDB, Container: "task-manager-db-1"}}
 
 	tests := []struct {
 		name       string

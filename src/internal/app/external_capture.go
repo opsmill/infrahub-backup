@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -485,10 +486,12 @@ func (iops *InfrahubOps) externalCaptureOps(services ...string) (externalCapture
 		return externalCaptureOps{}, fmt.Errorf("cannot reach a database outside the deployment from a %s deployment: reading or writing one needs a transient workload, which only a Kubernetes namespace can host", backend.Name())
 	}
 
-	// Before the reaper, which deletes. This is the first line of the only
-	// function in the tool from which a transient object can come, so a run
-	// that may not create one is turned back here and nothing in the namespace
-	// has been touched.
+	// Before the reaper, which deletes. This is the first line of one of the
+	// two functions in the tool from which a transient object can come, so a
+	// run that may not create one is turned back here and nothing in the
+	// namespace has been touched. The other, startExternalQueryWorkload, hosts
+	// read-only queries only, and creates a Job only with the operator's
+	// explicit opt-in.
 	if err := iops.refuseForbiddenExternalCapture(k.namespace); err != nil {
 		return externalCaptureOps{}, err
 	}
@@ -529,39 +532,7 @@ func (iops *InfrahubOps) externalCaptureOps(services ...string) (externalCapture
 	iops.reapTransientStrays(k, runID)
 
 	start := func(spec transientWorkloadSpec, specErr error) (string, func(), error) {
-		if specErr != nil {
-			return "", nil, specErr
-		}
-
-		// Every role passes through here, so this is the one place the
-		// credentials' delivery is decided: the deployment's own Secret when
-		// the run can show it holds them, the owned Secret otherwise. The
-		// gate creates the first workload while the deployment is still up,
-		// which is when the component's pod spec can be read; the decision is
-		// remembered for the workloads created after a scale-down.
-		spec = iops.withDeploymentCredentialRefs(k, spec)
-
-		workload, err := k.CreateTransientWorkload(spec)
-		if err != nil {
-			return "", nil, err
-		}
-
-		// Asked for rather than read off the struct: ExecutionTarget is where
-		// the "only a ready workload may be an execution target" precondition is
-		// enforced, and reading PodName directly would be the caller deciding it
-		// had been met.
-		pod, err := workload.ExecutionTarget()
-		if err != nil {
-			workload.releaseAfterFailure()
-
-			return "", nil, err
-		}
-
-		return pod, func() {
-			if err := workload.Release(); err != nil {
-				logrus.Warnf("Could not give back the transient %s workload: %v", workload.Service, err)
-			}
-		}, nil
+		return iops.startTransientWorkload(k, spec, specErr)
 	}
 
 	return externalCaptureOps{
@@ -576,6 +547,97 @@ func (iops *InfrahubOps) externalCaptureOps(services ...string) (externalCapture
 		},
 		probe: iops.probeExternalDatabase,
 	}, nil
+}
+
+// startTransientWorkload creates the Job a spec describes and returns the pod to
+// run in and how to give it back.
+func (iops *InfrahubOps) startTransientWorkload(k *KubernetesBackend, spec transientWorkloadSpec, specErr error) (string, func(), error) {
+	if specErr != nil {
+		return "", nil, specErr
+	}
+
+	// Every role passes through here, so this is the one place the
+	// credentials' delivery is decided: the deployment's own Secret when the
+	// run can show it holds them, the owned Secret otherwise. The gate creates
+	// the first workload while the deployment is still up, which is when the
+	// component's pod spec can be read; the decision is remembered for the
+	// workloads created after a scale-down.
+	spec = iops.withDeploymentCredentialRefs(k, spec)
+
+	workload, err := k.CreateTransientWorkload(spec)
+	if err != nil {
+		return "", nil, err
+	}
+
+	// Asked for rather than read off the struct: ExecutionTarget is where the
+	// "only a ready workload may be an execution target" precondition is
+	// enforced, and reading PodName directly would be the caller deciding it
+	// had been met.
+	pod, err := workload.ExecutionTarget()
+	if err != nil {
+		workload.releaseAfterFailure()
+
+		return "", nil, err
+	}
+
+	return pod, func() {
+		if err := workload.Release(); err != nil {
+			logrus.Warnf("Could not give back the transient %s workload: %v", workload.Service, err)
+		}
+	}, nil
+}
+
+// errExternalQueryJobNotAllowed is startExternalQueryWorkload's refusal when
+// the queries cannot run in this process and the operator did not allow a Job.
+var errExternalQueryJobNotAllowed = errors.New("the database runs outside the deployment, this process cannot reach it, and creating a short-lived Job to query it was not allowed")
+
+// startExternalQueryWorkload returns where read-only queries against an
+// external database run, and how to give it back: this process when it runs as
+// a pod in the namespace with the database tools (direct mode, FR-032), or else
+// a Job of its own, which only allowJob permits. It is how infrahub-collect
+// reaches an external task manager database. The collect refusal of
+// externalCaptureOps does not apply: the Job runs queries that change nothing,
+// and the operator asked for it (ADR 0003).
+//
+// credentials reach the client the same way a capture's do: in the Job's
+// Secret, or the deployment's own Secret when the run recorded where they came
+// from, or the child's environment in direct mode, never an argument (FR-014).
+// deadline is the Job's activeDeadlineSeconds.
+func (iops *InfrahubOps) startExternalQueryWorkload(service string, credentials map[string]string, deadline time.Duration, allowJob bool) (string, func(), error) {
+	backend, err := iops.ensureBackend()
+	if err != nil {
+		return "", nil, err
+	}
+
+	k, ok := backend.(*KubernetesBackend)
+	if !ok {
+		return "", nil, fmt.Errorf("cannot reach a database outside the deployment from a %s deployment: only a Kubernetes namespace can host the client", backend.Name())
+	}
+
+	if iops.decideDirectMode(k.namespace, []string{service}) {
+		target, _, release, err := iops.startLocalWorkloadWith(service, workloadRoleQuery, credentials)
+
+		return target, release, err
+	}
+
+	if !allowJob {
+		return "", nil, errExternalQueryJobNotAllowed
+	}
+
+	if err := refuseUnpublishedExternalDBImage(iops.config); err != nil {
+		return "", nil, err
+	}
+
+	runID, err := iops.externalRunID()
+	if err != nil {
+		return "", nil, err
+	}
+
+	iops.reapTransientStrays(k, runID)
+
+	spec, specErr := queryWorkloadSpec(iops.config, credentials, k.namespace, runID, service, deadline)
+
+	return iops.startTransientWorkload(k, spec, specErr)
 }
 
 // forbidExternalCapture marks this run as one that may not capture a database

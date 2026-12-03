@@ -4,9 +4,11 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,11 +24,10 @@ import (
 //     arrives first (research R3);
 //   - dbQueryTimeoutEnvVar, which lowers both limits for the end-to-end tests
 //     and is not documented for operators (contracts/cli.md);
-//   - the skip reason when task-manager-db has no replica (FR-010): the task
-//     manager may then use a PostgreSQL server outside the deployment, which the
-//     tool cannot reach.
+//   - the skip reason when task-manager-db has no replica on Docker Compose
+//     (FR-010): the task manager may then use a PostgreSQL server outside the
+//     deployment, which the tool reaches on Kubernetes only.
 const (
-	taskManagerDBService           = "task-manager-db"
 	taskManagerDBBundleDir         = "task-manager-db"
 	taskManagerDBAppName           = "infrahub-collect"
 	collectDBQueryTimeout          = 5 * time.Minute
@@ -62,7 +63,8 @@ type taskManagerDBCredentials struct {
 //  2. a Prefect connection URL in the task-manager container's environment;
 //  3. POSTGRES_USER or POSTGRES_PASSWORD, and POSTGRES_DB or
 //     POSTGRES_DATABASE, in the task-manager-db container's environment, which
-//     still answers when the Prefect server is down (critique X1);
+//     still answers when the Prefect server is down (critique X1), unless the
+//     database runs outside the deployment and there is no such container;
 //  4. the defaults the backup tool uses.
 //
 // It neither reads nor changes iops.config, so the backup tool's credentials
@@ -89,18 +91,25 @@ func lookupTaskManagerDBCredentials(cc *collectContext) taskManagerDBCredentials
 		}
 	}
 
-	if envOut, err := cc.execDumpTimeout(collectExecTimeout, "task-manager", []string{"env"}); err != nil {
+	external := taskManagerDBIsExternal(cc)
+
+	if envOut, err := cc.execDumpTimeout(collectExecTimeout, componentTaskManager, []string{"env"}); err != nil {
 		logrus.Debugf("Could not read the task-manager environment for database credentials: %v", err)
 	} else if name, conn := prefectConnectionFromEnv(envOut); conn != "" {
 		if creds, ok := credentialsFromPrefectConnection(name, conn, dbCredentialsFromTaskManager); ok {
+			if external {
+				recordTaskManagerCredentialSource(cc, envOut, conn)
+			}
 			return creds
 		}
 	}
 
-	if envOut, err := cc.execDumpTimeout(collectExecTimeout, taskManagerDBService, []string{"env"}); err != nil {
-		logrus.Debugf("Could not read the %s environment for database credentials: %v", taskManagerDBService, err)
-	} else if creds, ok := credentialsFromPostgresEnv(envOut); ok {
-		return creds
+	if !external {
+		if envOut, err := cc.execDumpTimeout(collectExecTimeout, serviceTaskManagerDB, []string{"env"}); err != nil {
+			logrus.Debugf("Could not read the %s environment for database credentials: %v", serviceTaskManagerDB, err)
+		} else if creds, ok := credentialsFromPostgresEnv(envOut); ok {
+			return creds
+		}
 	}
 
 	return taskManagerDBCredentials{
@@ -140,7 +149,7 @@ func credentialsFromPostgresEnv(envOutput string) (taskManagerDBCredentials, boo
 	user := envOutputValue(envOutput, "POSTGRES_USER")
 	password := envOutputValue(envOutput, "POSTGRES_PASSWORD")
 	if user == "" && password == "" {
-		logrus.Debugf("The %s environment names neither a database user nor a password", taskManagerDBService)
+		logrus.Debugf("The %s environment names neither a database user nor a password", serviceTaskManagerDB)
 		return taskManagerDBCredentials{}, false
 	}
 
@@ -207,12 +216,47 @@ const psqlWithPasswordFromStdin = `IFS= read -r PGPASSWORD; export PGPASSWORD; e
 // psqlWithPasswordFromStdin reads into PGPASSWORD. The environment variables
 // in env are not secret: docker and kubectl pass them as arguments.
 func buildPsqlCommand(creds taskManagerDBCredentials, q dbQuery) (command []string, env map[string]string, stdin string) {
-	command = []string{
+	command = append([]string{
 		"sh", "-c", psqlWithPasswordFromStdin, "sh",
 		"-h", "localhost", "-U", creds.user, "-d", creds.database,
-		"-X", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-c", q.sql,
+	}, psqlQueryArgs(q)...)
+
+	return command, psqlSessionEnv(q), creds.password + "\n"
+}
+
+// buildExternalPsqlCommand returns the command and the environment for one
+// psql query against a task manager database outside the deployment, from the
+// workload of session. The client connects to every host of the endpoint in
+// order, on the TLS settings of session. The login is already in the
+// workload's environment as PGUSER and PGPASSWORD, from its Secret or, in
+// direct mode, from this process, so neither the command nor env holds it.
+func buildExternalPsqlCommand(session *taskManagerDBSession, database string, q dbQuery) (command []string, env map[string]string) {
+	hosts := make([]string, 0, len(session.db.endpoint.Hosts))
+	ports := make([]string, 0, len(session.db.endpoint.Hosts))
+	for _, host := range session.db.endpoint.Hosts {
+		hosts = append(hosts, host.Host)
+		ports = append(ports, strconv.Itoa(host.Port))
 	}
 
+	command = append([]string{
+		"psql", "-h", strings.Join(hosts, ","), "-p", strings.Join(ports, ","), "-d", database,
+	}, psqlQueryArgs(q)...)
+
+	env = psqlSessionEnv(q)
+	maps.Copy(env, session.clientEnv)
+	return command, env
+}
+
+// psqlQueryArgs are the psql arguments that run q and print its result alone:
+// no .psqlrc, no alignment, no header, and an error that stops psql.
+func psqlQueryArgs(q dbQuery) []string {
+	return []string{"-X", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-c", q.sql}
+}
+
+// psqlSessionEnv is the environment of one psql session for q: its name in
+// PostgreSQL, the connection timeout, and the session parameters through
+// PGOPTIONS.
+func psqlSessionEnv(q dbQuery) map[string]string {
 	options := []string{
 		"default_transaction_read_only=on",
 		fmt.Sprintf("statement_timeout=%d", statementTimeoutMillis(q.limit)),
@@ -222,12 +266,11 @@ func buildPsqlCommand(creds taskManagerDBCredentials, q dbQuery) (command []stri
 		options = append(options, "enable_hashjoin=off", "enable_mergejoin=off", "max_parallel_workers_per_gather=0")
 	}
 
-	env = map[string]string{
+	return map[string]string{
 		"PGAPPNAME":         taskManagerDBAppName,
 		"PGCONNECT_TIMEOUT": "10",
 		"PGOPTIONS":         "-c " + strings.Join(options, " -c "),
 	}
-	return command, env, creds.password + "\n"
 }
 
 // statementTimeoutMillis renders a limit for statement_timeout, rounded up to a
@@ -280,6 +323,7 @@ const (
 	dbQueryTimedOut      dbQueryErrorKind = "timed out"
 	dbQueryPsqlMissing   dbQueryErrorKind = "psql missing"
 	dbQueryLoginRejected dbQueryErrorKind = "login rejected"
+	dbQueryTLSFailed     dbQueryErrorKind = "TLS failed"
 	dbQueryNotReachable  dbQueryErrorKind = "not reachable"
 	dbQueryFailed        dbQueryErrorKind = "query failed"
 )
@@ -352,11 +396,24 @@ var (
 		{`role "`, "does not exist"},
 		{`database "`, "does not exist"},
 	}
+	// How libpq reports a TLS handshake or certificate check that failed,
+	// which on a database outside the deployment is fixed through its
+	// certificate authority or --external-db-insecure-tls, not the login.
+	dbTLSFailedMarkers = []lineMarker{
+		{"ssl error"},
+		{"certificate verify failed"},
+		{"server certificate for", "does not match host name"},
+		{"server does not support ssl"},
+		{"root certificate file"},
+	}
 	// "timeout expired" is how psql reports PGCONNECT_TIMEOUT running out.
 	dbNotReachableMarkers = []lineMarker{
 		{"could not connect to server"},
+		{"could not translate host name"},
 		{"connection refused"},
 		{"connection timed out"},
+		{"no route to host"},
+		{"network is unreachable"},
 		{"timeout expired"},
 		{"is not running"},
 		{"no pods found"},
@@ -403,6 +460,9 @@ func dbQueryFailureKind(err error, evidence []string) dbQueryErrorKind {
 	}
 	if anyLineMatches(evidence, dbLoginRejectedMarkers) {
 		return dbQueryLoginRejected
+	}
+	if anyLineMatches(evidence, dbTLSFailedMarkers) {
+		return dbQueryTLSFailed
 	}
 	if anyLineMatches(evidence, dbNotReachableMarkers) {
 		return dbQueryNotReachable
@@ -471,21 +531,26 @@ type dbQueryResult struct {
 }
 
 // runTaskManagerDBQuery runs one read-only query with psql inside
-// task-manager-db (research R1 to R3). The exec is bounded at the PostgreSQL
-// limit plus collectDBQueryGrace, so PostgreSQL normally stops the query and
-// reports it first, and the bound still catches a hung docker or kubectl. A
-// failure is returned as a *dbQueryError. The password is masked in the
-// returned command, stderr and the error text, and in stdout when the query
-// failed (FR-017).
+// task-manager-db (research R1 to R3), or, while a collector holds a session
+// on a database outside the deployment (openTaskManagerDB), in the workload of
+// that session. The exec is bounded at the PostgreSQL limit plus
+// collectDBQueryGrace, so PostgreSQL normally stops the query and reports it
+// first, and the bound still catches a hung docker or kubectl. A failure is
+// returned as a *dbQueryError. The password is masked in the returned command,
+// stderr and the error text, and in stdout when the query failed (FR-017).
 func runTaskManagerDBQuery(cc *collectContext, q dbQuery) (dbQueryResult, error) {
 	creds := resolveTaskManagerDBCredentials(cc)
 	mask := creds.passwordMask()
-	command, env, stdin := buildPsqlCommand(creds, q)
 
-	result := dbQueryResult{command: make([]string, len(command))}
-	for i, arg := range command {
-		result.command[i] = mask(arg)
+	if session := cc.taskManagerDBSession; session != nil {
+		command, env := buildExternalPsqlCommand(session, creds.database, q)
+		result := dbQueryResult{command: maskedCommand(command, mask)}
+		stdout, stderr, err := cc.iops.execBoundedSeparate(cc.ctx, q.limit+collectDBQueryGrace, serviceTaskManagerDB, command, &ExecOptions{Pod: session.target, Env: env})
+		return finishDBQuery(result, stdout, stderr, err, q.limit, mask)
 	}
+
+	command, env, stdin := buildPsqlCommand(creds, q)
+	result := dbQueryResult{command: maskedCommand(command, mask)}
 
 	// Only the bounded exec with stdin is allowed on the collect path; there is
 	// no fallback to the unbounded Exec, or to an exec that would carry the
@@ -499,14 +564,29 @@ func runTaskManagerDBQuery(cc *collectContext, q dbQuery) (dbQueryResult, error)
 		}
 	}
 
-	stdout, stderr, err := execer.ExecStdinContext(cc.ctx, q.limit+collectDBQueryGrace, taskManagerDBService, command, &ExecOptions{Env: env}, []byte(stdin))
+	stdout, stderr, err := execer.ExecStdinContext(cc.ctx, q.limit+collectDBQueryGrace, serviceTaskManagerDB, command, &ExecOptions{Env: env}, []byte(stdin))
+	return finishDBQuery(result, stdout, stderr, err, q.limit, mask)
+}
+
+// maskedCommand returns command with mask applied to every argument.
+func maskedCommand(command []string, mask func(string) string) []string {
+	masked := make([]string, len(command))
+	for i, arg := range command {
+		masked[i] = mask(arg)
+	}
+	return masked
+}
+
+// finishDBQuery completes result from the outcome of one query exec, and
+// classifies a failure into a *dbQueryError.
+func finishDBQuery(result dbQueryResult, stdout, stderr string, err error, limit time.Duration, mask func(string) string) (dbQueryResult, error) {
 	result.stderr = mask(stderr)
 	if err != nil {
 		// A failed query's stdout goes to <file>.err.txt as diagnostics.
 		result.stdout = mask(stdout)
 		// Classify the unmasked output, so a password that happens to be a word
 		// of the error message cannot hide the cause, then mask the detail.
-		queryErr := classifyDBQueryFailure(err, stdout, stderr, q.limit)
+		queryErr := classifyDBQueryFailure(err, stdout, stderr, limit)
 		queryErr.detail = mask(queryErr.detail)
 		return result, queryErr
 	}
@@ -524,7 +604,7 @@ func runTaskManagerDBQuery(cc *collectContext, q dbQuery) (dbQueryResult, error)
 // the tool cannot reach. Enumeration errors leave the decision to run(), so the
 // run records a real failure.
 func skipWhenTaskManagerDBAbsent(cc *collectContext) (bool, string) {
-	if skip, _ := skipWhenServiceAbsent(taskManagerDBService)(cc); skip {
+	if skip, _ := skipWhenServiceAbsent(serviceTaskManagerDB)(cc); skip {
 		return true, taskManagerDBNotDeployedReason
 	}
 	return false, ""

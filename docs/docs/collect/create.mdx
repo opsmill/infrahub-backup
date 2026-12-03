@@ -381,6 +381,29 @@ On a CloudNativePG cluster, `infrahub-collect` runs its queries in the primary p
 </TabItem>
 </Tabs>
 
+### Collect the storage figures of an external task manager database
+
+On Kubernetes, the task manager database can run outside the Infrahub namespace, for example as a managed PostgreSQL service. `infrahub-collect` then has no `task-manager-db` container to run its queries in, so by default the manifest records the `task-manager-db-storage` collector as `skipped`, with the reason `the task manager database runs outside the deployment; set --allow-external-db-job to query it from a short-lived Job in the namespace`.
+
+To collect the storage figures of such a database, let `infrahub-collect` create a short-lived Job in the namespace:
+
+```bash
+infrahub-collect create --allow-external-db-job
+```
+
+Add `--include-task-manager-storage` to also collect the storage breakdown. Each of the two collectors creates its own Job, which:
+
+- runs the `infrahub-backup` image of the same version as `infrahub-collect`, which holds the PostgreSQL client. To use a mirror, name the image with `--external-db-image`, and the pull secret of your registry with `--external-db-image-pull-secrets`.
+- runs only the read-only, time-limited queries of the collector, and is deleted when the collector ends.
+- connects to the address in the Prefect connection URL of the `task-manager` container, or to the address you give with `--postgres-address`.
+- verifies the server certificate against the certificate authority that the connection URL names with `sslrootcert`, or else against the authorities that the image trusts. To skip the verification, add `--external-db-insecure-tls`.
+
+With the flag, `infrahub-collect` needs the permissions in the namespace that `infrahub-backup` needs for an external database: `create`, `get` and `delete` on `jobs`; `get`, `list`, `watch` and `delete` on `pods`; and `create` on `pods/exec`. It also needs `create`, `list` and `delete` on `secrets`, unless the `task-manager` container reads the database user and password from Kubernetes Secret keys, which the Job then reads too. See [Back up external databases](../backup/external-databases.mdx#prerequisites).
+
+If you run `infrahub-collect` as a pod in the Infrahub namespace, from an image that holds the PostgreSQL client tools, it runs the queries in its own container. It then creates nothing and needs no flag.
+
+The flag does not change `--include-backup`, which still refuses a database outside the deployment: back it up with `infrahub-backup create`. To stop the queries early, run the statement of [Stop the `infrahub-collect` queries in the task manager database](#stop-the-infrahub-collect-queries-in-the-task-manager-database) with a PostgreSQL client that reaches the server. On Docker Compose, `infrahub-collect` does not reach a task manager database outside the deployment.
+
 ## Troubleshoot collection
 
 ### No deployment detected
@@ -401,6 +424,8 @@ Before any collector runs, `infrahub-collect` lists pods to find the Infrahub de
 
 - If the command stops with `insufficient permissions to list pods across namespaces`, your role is limited to one namespace. Pass `--k8s-namespace` or set `INFRAHUB_K8S_NAMESPACE`.
 - If the command stops with `failed to verify namespace <namespace>`, check that your role grants `list` on `pods` in that namespace with `kubectl auth can-i list pods -n <namespace>`.
+
+With `--allow-external-db-job`, `infrahub-collect` also creates and deletes a Job, which needs more permissions. [Collect the storage figures of an external task manager database](#collect-the-storage-figures-of-an-external-task-manager-database) lists them.
 
 With `--include-traces`, the collector finds the deployment's Tempo and forwards a port to it, which needs `list` and `get` on `services`, `get` and `list` on `pods`, and `create` on `pods/portforward`. `kubectl port-forward` reads the service and the pod behind it before it opens the port. Without these permissions, the `traces` entry is `skipped` and the reason names what is missing. With `--traces-tempo-url`, the collector reads a URL that your machine reaches and needs none of them.
 

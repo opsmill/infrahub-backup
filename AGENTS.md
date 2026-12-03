@@ -171,6 +171,7 @@ The codebase follows a command-pattern architecture using Cobra for CLI structur
    - `collect_extras.go` - Opt-in `--include-backup` and `--benchmark` collectors
    - `collect_taskmanager_db.go` - Query runner for the task manager database: credential lookup, read-only `psql` sessions in `task-manager-db` with time limits that PostgreSQL enforces, error kinds, password masking
    - `collect_storage.go` - Task manager database storage collectors: `task-manager-db/storage.json` in every bundle, and the per-table breakdown with `--include-task-manager-storage`
+   - `collect_taskmanager_db_external.go` - A task manager database outside the deployment (Kubernetes): the skip decision, and the session each storage collector opens through `startExternalQueryWorkload`, in this process (direct mode) or in a query Job allowed by `--allow-external-db-job` (ADR 0021)
    - `masking.go` - Key-name secret masking for env and config dumps
 
 8. **src/internal/app/utils.go** - Utility functions

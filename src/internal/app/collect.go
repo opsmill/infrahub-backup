@@ -36,6 +36,10 @@ type CollectOptions struct {
 	// IncludeTaskManagerStorage turns on the storage breakdown of the task
 	// manager database (--include-task-manager-storage).
 	IncludeTaskManagerStorage bool
+	// AllowExternalDBJob lets the task manager database collectors create a
+	// short-lived Job in the namespace to query a task manager database that
+	// runs outside the deployment (--allow-external-db-job).
+	AllowExternalDBJob bool
 	// TelemetryDays is the look-back window (in days) for the Infrahub
 	// product-telemetry export; a non-positive value falls back to
 	// defaultTelemetryDays (30).
@@ -101,6 +105,14 @@ type collectContext struct {
 	// dbQueryLimitOverride caches the value of dbQueryTimeoutEnvVar, 0 when it
 	// is not set, read on first use by dbQueryLimit.
 	dbQueryLimitOverride *time.Duration
+	// externalTaskManagerDB caches the endpoint and TLS decision of a task
+	// manager database outside the deployment, resolved on first use by
+	// resolveExternalTaskManagerDB.
+	externalTaskManagerDB *externalTaskManagerDB
+	// taskManagerDBSession is the workload the running collector's queries go
+	// to when the task manager database is outside the deployment, set by
+	// openTaskManagerDB until its release.
+	taskManagerDBSession *taskManagerDBSession
 }
 
 // setArtifact hands the orchestrator a filesystem artifact reference to
@@ -177,6 +189,11 @@ func (iops *InfrahubOps) CollectBundle(opts CollectOptions) error {
 	if err != nil {
 		return fmt.Errorf("bundle collection requires a usable Infrahub environment: %w", err)
 	}
+
+	// The task manager database collectors give back the workload they query
+	// an external database from; this is the backstop for a run that ends
+	// before they do.
+	defer iops.releaseTransientWorkloads()
 
 	return iops.runCollectPlan(backend, opts, iops.collectPlan(opts))
 }
