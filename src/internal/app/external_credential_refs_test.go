@@ -286,7 +286,7 @@ func TestApplyPostgresEnvironmentRecordsProvenance(t *testing.T) {
 
 	t.Run("a partial operator URL is replaced by the deployment's pair, which is recorded", func(t *testing.T) {
 		iops := NewInfrahubOps()
-		iops.applyPrefectConnection("postgresql://operator@db.example:5432/prefect")
+		iops.applyPrefectConnection(prefectConnectionEnvVars[0], dbCredentialsFromOperator, "postgresql://operator@db.example:5432/prefect")
 		iops.applyPostgresEnvironment("PREFECT_SERVER_DATABASE_CONNECTION_URL=postgresql://prefect:pg-secret@db.example/prefect\nPREFECT_SERVER_DATABASE_USER=prefect\nPREFECT_SERVER_DATABASE_PASSWORD=pg-secret\n")
 
 		if iops.config.PostgresUsername != "prefect" || iops.config.PostgresPassword != "pg-secret" {
@@ -310,7 +310,7 @@ func TestApplyPostgresEnvironmentRecordsProvenance(t *testing.T) {
 		t.Setenv("PGPASSWORD", "")
 		t.Setenv("PGPASSFILE", filepath.Join(t.TempDir(), "absent"))
 		iops := NewInfrahubOps()
-		iops.applyPrefectConnection("postgresql://operator:operator-pw@db.example:5432/prefect")
+		iops.applyPrefectConnection(prefectConnectionEnvVars[0], dbCredentialsFromOperator, "postgresql://operator:operator-pw@db.example:5432/prefect")
 		iops.applyPostgresEnvironment("PREFECT_SERVER_DATABASE_CONNECTION_URL=postgresql://prefect@db.example/prefect\nPREFECT_SERVER_DATABASE_USER=prefect\nPREFECT_SERVER_DATABASE_PASSWORD=operator-pw\n")
 
 		if iops.config.PostgresPassword != "operator-pw" {

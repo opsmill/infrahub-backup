@@ -33,6 +33,13 @@ type CollectOptions struct {
 	IncludeBackup  bool
 	IncludeQueries bool
 	Benchmark      bool
+	// IncludeTaskManagerStorage turns on the storage breakdown of the task
+	// manager database (--include-task-manager-storage).
+	IncludeTaskManagerStorage bool
+	// AllowExternalDBJob lets the task manager database collectors create a
+	// short-lived Job in the namespace to query a task manager database that
+	// runs outside the deployment (--allow-external-db-job).
+	AllowExternalDBJob bool
 	// TelemetryDays is the look-back window (in days) for the Infrahub
 	// product-telemetry export; a non-positive value falls back to
 	// defaultTelemetryDays (30).
@@ -92,6 +99,20 @@ type collectContext struct {
 	// orchestrator moves it into that collector's manifest entry whatever the
 	// outcome (success, skipped or failed).
 	details any
+	// dbCredentials caches the task manager database login, resolved on first
+	// use by resolveTaskManagerDBCredentials, so a run looks it up once.
+	dbCredentials *taskManagerDBCredentials
+	// dbQueryLimitOverride caches the value of dbQueryTimeoutEnvVar, 0 when it
+	// is not set, read on first use by dbQueryLimit.
+	dbQueryLimitOverride *time.Duration
+	// externalTaskManagerDB caches the endpoint and TLS decision of a task
+	// manager database outside the deployment, resolved on first use by
+	// resolveExternalTaskManagerDB.
+	externalTaskManagerDB *externalTaskManagerDB
+	// taskManagerDBSession is the workload the running collector's queries go
+	// to when the task manager database is outside the deployment, set by
+	// openTaskManagerDB until its release.
+	taskManagerDBSession *taskManagerDBSession
 }
 
 // setArtifact hands the orchestrator a filesystem artifact reference to
@@ -169,15 +190,20 @@ func (iops *InfrahubOps) CollectBundle(opts CollectOptions) error {
 		return fmt.Errorf("bundle collection requires a usable Infrahub environment: %w", err)
 	}
 
+	// The task manager database collectors give back the workload they query
+	// an external database from; this is the backstop for a run that ends
+	// before they do.
+	defer iops.releaseTransientWorkloads()
+
 	return iops.runCollectPlan(backend, opts, iops.collectPlan(opts))
 }
 
 // collectPlan builds the ordered collector run plan for this run: logs per
 // canonical service, then the parity diagnostics (database → message-queue →
-// cache → task-worker → task-manager → server), then the product-telemetry
-// export, then metrics (research R9). The manifest's environment and log_lines
-// are set at construction; the server-info collector fills infrahub_version
-// best-effort.
+// cache → task-worker → task-manager → task manager database storage →
+// server), then the product-telemetry export, then metrics (research R9). The
+// manifest's environment and log_lines are set at construction; the
+// server-info collector fills infrahub_version best-effort.
 func (iops *InfrahubOps) collectPlan(opts CollectOptions) []collector {
 	plan := serviceLogCollectors()
 	plan = append(plan,
@@ -186,6 +212,7 @@ func (iops *InfrahubOps) collectPlan(opts CollectOptions) []collector {
 		cacheCollector(),
 		taskWorkerCollector(),
 		taskManagerCollector(),
+		taskManagerDBStorageCollector(),
 		serverInfoCollector(),
 		telemetryCollector(),
 		tracesCollector(),
@@ -193,11 +220,15 @@ func (iops *InfrahubOps) collectPlan(opts CollectOptions) []collector {
 	)
 
 	// Opt-in extras run last so the always-on diagnostics are already staged
-	// when they start. The benchmark generates load, so it runs only after
-	// every read-only collector has captured the undisturbed state; the
-	// include-backup collector inherits the standard backup behavior — it may
-	// stop/restart application containers — so it must stay last of all.
+	// when they start. The storage breakdown of the task manager database
+	// comes first among them, so it reads the database before anything else
+	// in the run loads or stops it (research R12). The benchmark generates
+	// load, so it runs only after every read-only collector has captured the
+	// undisturbed state; the include-backup collector inherits the standard
+	// backup behavior — it may stop/restart application containers — so it
+	// must stay last of all.
 	plan = append(plan,
+		taskManagerDBStorageBreakdownCollector(),
 		benchmarkCollector(runEnvironmentBenchmark),
 		includeBackupCollector(runStandardBackup),
 	)

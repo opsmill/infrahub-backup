@@ -71,6 +71,15 @@ type separateExecer interface {
 	ExecSeparateContext(ctx context.Context, timeout time.Duration, service string, command []string, opts *ExecOptions) (string, string, error)
 }
 
+// stdinExecer is separateExecer with stdin written to the command. The task
+// manager database queries pass the password this way, and the sampling ratio
+// of the traces collector the API token, so neither is in an argument of the
+// docker or kubectl process, which other users of the operator's host can read
+// in the process list. Both concrete backends implement it.
+type stdinExecer interface {
+	ExecStdinContext(ctx context.Context, timeout time.Duration, service string, command []string, opts *ExecOptions, stdin []byte) (string, string, error)
+}
+
 // separateReplicaExecer is separateExecer for a specific replica: the
 // per-replica variant used by the task-worker collector.
 type separateReplicaExecer interface {

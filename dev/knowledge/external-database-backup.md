@@ -14,7 +14,9 @@ the difference, and a deployment whose databases are all internal is untouched.
 
 Code: `src/internal/app/external_*.go`, `transient_workload.go`, `kubernetes_ownership.go`,
 `kubernetes_pod_match.go`, `kubernetes_workloads.go`. Operator documentation:
-`docs/docs/backup/external-databases.mdx`. Decisions: ADRs 0008 to 0016.
+`docs/docs/backup/external-databases.mdx`. Decisions: ADRs 0008 to 0018. The storage collectors of
+`infrahub-collect` reach an external task manager database through the same path
+(`collect_taskmanager_db_external.go`, ADR 0021).
 
 Scope of v1: Kubernetes only. Neo4j **Enterprise** only for the external path — external
 Community is refused, because its backup mechanism needs the database stopped and its storage
@@ -80,6 +82,7 @@ on stdin. The credentials reach it in one of two ways (`external_credential_refs
 | probe | at the gate, before anything is stopped | 1 GiB fixed | version, edition, store size, member roles |
 | capture | around the capture itself | 2× queried store size, or `--external-db-scratch-size` | `neo4j-admin database backup --from=…` or `pg_dump`, then the copy out |
 | restore | at the gate, held for the run | 10 GiB default, overridable | the seed statement and status poll, or the dump copy-in and `pg_restore` |
+| query | `infrahub-collect` only, for each task manager database storage collector, with `--allow-external-db-job` | 1 GiB fixed | the read-only storage queries with `psql` (ADR 0021) |
 
 Identity and lifecycle:
 
@@ -138,7 +141,8 @@ Cluster side, in the Infrahub namespace: `create`, `get`, `delete` on jobs; `get
 `watch`, `delete` on pods; `create` on `pods/exec`. `watch` is needed by `kubectl wait`. `create`,
 `list`, `delete` on secrets only when the run falls back to an owned credential Secret (see above). These are the first
 write verbs the tools require and only the external path needs them. `infrahub-collect` needs none
-of this and refuses `--include-backup` for an external database (ADR 0003).
+of this unless `--allow-external-db-job` is set for its task manager database storage collectors
+(ADR 0021), and it refuses `--include-backup` for an external database (ADR 0003).
 
 ## Backup
 

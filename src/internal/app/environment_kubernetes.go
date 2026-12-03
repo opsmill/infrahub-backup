@@ -1138,14 +1138,19 @@ var (
 
 // buildExecArgsContext resolves the pod under a bounded runner and constructs
 // kubectl exec arguments, so the pod-resolution kubectl call is bounded too
-// (FIX-5) rather than only the exec that follows.
-func (k *KubernetesBackend) buildExecArgsContext(ctx context.Context, timeout time.Duration, service string, command []string, opts *ExecOptions) ([]string, error) {
+// (FIX-5) rather than only the exec that follows. With stdin, kubectl forwards
+// its own stdin to the command.
+func (k *KubernetesBackend) buildExecArgsContext(ctx context.Context, timeout time.Duration, service string, command []string, opts *ExecOptions, stdin bool) ([]string, error) {
 	pod, err := k.execPodContext(ctx, timeout, service, opts)
 	if err != nil {
 		return nil, err
 	}
 	finalCmd := k.prepareCommand(command, opts)
-	args := []string{"exec", "-n", k.namespace, pod, "--"}
+	args := []string{"exec"}
+	if stdin {
+		args = append(args, "-i")
+	}
+	args = append(args, "-n", k.namespace, pod, "--")
 	args = append(args, finalCmd...)
 	return args, nil
 }
@@ -1154,7 +1159,7 @@ func (k *KubernetesBackend) buildExecArgsContext(ctx context.Context, timeout ti
 // collectors (research R2: 60s per status dump). Both the pod resolution and
 // the exec itself are bounded (FIX-5).
 func (k *KubernetesBackend) ExecContext(ctx context.Context, timeout time.Duration, service string, command []string, opts *ExecOptions) (string, error) {
-	args, err := k.buildExecArgsContext(ctx, timeout, service, command, opts)
+	args, err := k.buildExecArgsContext(ctx, timeout, service, command, opts, false)
 	if err != nil {
 		return "", err
 	}
@@ -1166,7 +1171,7 @@ func (k *KubernetesBackend) ExecContext(ctx context.Context, timeout time.Durati
 // kubectl's own notices — most notably `Defaulted container "x" out of: …` on a
 // multi-container pod — or the command's diagnostics being mixed into it.
 func (k *KubernetesBackend) ExecSeparateContext(ctx context.Context, timeout time.Duration, service string, command []string, opts *ExecOptions) (string, string, error) {
-	args, err := k.buildExecArgsContext(ctx, timeout, service, command, opts)
+	args, err := k.buildExecArgsContext(ctx, timeout, service, command, opts, false)
 	if err != nil {
 		return "", "", err
 	}

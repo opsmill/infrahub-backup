@@ -183,6 +183,14 @@ const (
 	// so a workload created after that point cannot verify a privately issued
 	// certificate any more.
 	workloadRoleRestore workloadRole = "restore"
+
+	// workloadRoleQuery is the workload infrahub-collect runs read-only
+	// queries in against an external task manager database, and only when the
+	// operator allows it (--allow-external-db-job). It is one per collector:
+	// the two storage collectors run minutes apart, with other collectors in
+	// between, and a pod held across them would need a deadline for work it
+	// does not host.
+	workloadRoleQuery workloadRole = "query"
 )
 
 // TransientWorkload is the execution context standing in for an absent
@@ -833,8 +841,8 @@ func (s transientWorkloadSpec) validate() error {
 		return fmt.Errorf("cannot build a transient workload without a run ID")
 	case s.Service != serviceNeo4j && s.Service != serviceTaskManagerDB:
 		return errNotADatabaseService("build a transient workload for", s.Service)
-	case s.Role != workloadRoleProbe && s.Role != workloadRoleCapture && s.Role != workloadRoleRestore:
-		return fmt.Errorf("cannot build a transient workload with role %q: the roles are %s, %s and %s", s.Role, workloadRoleProbe, workloadRoleCapture, workloadRoleRestore)
+	case !slices.Contains([]workloadRole{workloadRoleProbe, workloadRoleCapture, workloadRoleRestore, workloadRoleQuery}, s.Role):
+		return fmt.Errorf("cannot build a transient workload with role %q: the roles are %s, %s, %s and %s", s.Role, workloadRoleProbe, workloadRoleCapture, workloadRoleRestore, workloadRoleQuery)
 	case strings.TrimSpace(s.Image) == "":
 		return fmt.Errorf("cannot build the transient %s workload without an image: supply %s", s.Service, externalDBImageOption)
 	case strings.TrimSpace(s.Namespace) == "":
@@ -1768,6 +1776,13 @@ func newTransientWorkloadSpec(cfg *Configuration, namespace, runID, service stri
 		return transientWorkloadSpec{}, err
 	}
 
+	return newTransientWorkloadSpecWith(cfg, credentials, namespace, runID, service, role, scratch, deadline)
+}
+
+// newTransientWorkloadSpecWith is newTransientWorkloadSpec with the credentials
+// given rather than read from cfg, for infrahub-collect, which resolves the
+// task manager database login on its own and keeps it out of cfg.
+func newTransientWorkloadSpecWith(cfg *Configuration, credentials map[string]string, namespace, runID, service string, role workloadRole, scratch string, deadline time.Duration) (transientWorkloadSpec, error) {
 	scheduling, err := resolveTransientScheduling(cfg)
 	if err != nil {
 		return transientWorkloadSpec{}, err
@@ -1929,6 +1944,15 @@ func restoreWorkloadSpec(cfg *Configuration, namespace, runID, service string) (
 	}
 
 	return newTransientWorkloadSpec(cfg, namespace, runID, service, workloadRoleRestore, scratch, externalDBRestoreDeadline(cfg))
+}
+
+// queryWorkloadSpec is the spec for the workload infrahub-collect runs
+// read-only queries in against an external database. Its scratch holds the
+// deployment's certificate authority and nothing else, so it takes the probe's
+// fixed size. deadline covers every query the workload hosts, each under its
+// own bound (see externalDBWorkloadDeadline).
+func queryWorkloadSpec(cfg *Configuration, credentials map[string]string, namespace, runID, service string, deadline time.Duration) (transientWorkloadSpec, error) {
+	return newTransientWorkloadSpecWith(cfg, credentials, namespace, runID, service, workloadRoleQuery, externalDBProbeScratch, deadline)
 }
 
 // resolveRestoreScratchSize is the restore arm of scratch sizing: the

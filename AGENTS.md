@@ -169,6 +169,9 @@ The codebase follows a command-pattern architecture using Cobra for CLI structur
    - `collect_diagnostics.go` - Database, message-queue, cache, task-worker, task-manager, and server collectors
    - `collect_metrics.go` - Container resource metrics collector
    - `collect_extras.go` - Opt-in `--include-backup` and `--benchmark` collectors
+   - `collect_taskmanager_db.go` - Query runner for the task manager database: credential lookup, read-only `psql` sessions in `task-manager-db` with time limits that PostgreSQL enforces, error kinds, password masking
+   - `collect_storage.go` - Task manager database storage collectors: `task-manager-db/storage.json` in every bundle, and the per-table breakdown with `--include-task-manager-storage`
+   - `collect_taskmanager_db_external.go` - A task manager database outside the deployment (Kubernetes): the skip decision, and the session each storage collector opens through `startExternalQueryWorkload`, in this process (direct mode) or in a query Job allowed by `--allow-external-db-job` (ADR 0021)
    - `masking.go` - Key-name secret masking for env and config dumps
 
 8. **src/internal/app/utils.go** - Utility functions
@@ -440,9 +443,11 @@ The codebase uses explicit error wrapping with `fmt.Errorf` for context. All com
 - Local filesystem bundle output under `--output-dir` (default `./infrahub_bundles`); no network egress beyond the target deployment (003-collect-tool)
 - Go 1.25.0 + no new modules; external databases reached from a transient in-namespace pod created via `kubectl` on stdin, so vendor tooling still runs in a container and the existing exec/stream/copy primitives are unchanged (007-external-database-backup)
 - Neo4j endpoint read from `INFRAHUB_DB_ADDRESS` (comma-separated `host[:port]`), `_PORT` (Bolt 7687, *not* the 6362 backup port), `_PROTOCOL`, `_TLS_*` (007-external-database-backup)
+- Go 1.25.0, no new dependency; read-only `psql` queries inside `task-manager-db` through the existing bounded `docker`/`kubectl` exec, with PostgreSQL-enforced time limits (006-taskmgr-db-storage)
 
 ## Recent Changes
 
+- 006-taskmgr-db-storage: Added task manager database storage figures in `infrahub-collect` bundles (always-on `storage.json`, opt-in `--include-task-manager-storage` breakdown)
 - 007-external-database-backup: External Neo4j Enterprise / PostgreSQL backup and restore for Kubernetes — transient stand-in pod registered under the existing service names, endpoint discovery from in-namespace component environment, remote restore by seeding from an object-store URI
 - 003-collect-tool: Added `infrahub-collect` troubleshooting-bundle binary (collector framework, log/metrics primitives on both backends, key-name secret masking, bundle manifest)
 - 002-plakar-integration: Added kloset (Plakar core library), integration-fs (filesystem storage/exporter), cobra, logrus

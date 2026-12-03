@@ -341,14 +341,6 @@ type tempoLocator interface {
 	LocateTempo(ctx context.Context) (baseURL string, stop func(), err error)
 }
 
-// stdinExecer is an optional collect-only backend capability: a time-limited
-// exec in a service container that writes stdin to the command and returns its
-// stdout and stderr apart. The sampling ratio uses it to pass the API token
-// without putting it on a command line.
-type stdinExecer interface {
-	ExecStdinContext(ctx context.Context, timeout time.Duration, service string, command []string, stdin []byte) (string, string, error)
-}
-
 // tempoStatusError is an HTTP error answer of Tempo.
 type tempoStatusError struct {
 	status int
@@ -575,7 +567,7 @@ func readSampleRatio(cc *collectContext, token string) (*sampleRatio, string) {
 	}
 
 	stdout, _, err := execer.ExecStdinContext(cc.ctx, collectExecTimeout, "infrahub-server",
-		sampleRatioCommand(infrahubServerAPIFallback+sampleRatioPath), []byte(token+"\n"))
+		sampleRatioCommand(infrahubServerAPIFallback+sampleRatioPath), nil, []byte(token+"\n"))
 	if err != nil {
 		logrus.Debugf("Sampling ratio request failed: %v", err)
 		return nil, ratioNoAnswer
