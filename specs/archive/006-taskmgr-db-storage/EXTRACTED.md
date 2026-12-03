@@ -7,7 +7,7 @@ Most of this spec was written into `dev/` by the pull request that implemented i
 
 ## ADRs Created
 
-- dev/adr/0009-postgresql-access-through-psql-in-task-manager-db.md (from R1, spec Assumptions, ADR 0001)
+- dev/adr/0020-postgresql-access-through-psql-in-task-manager-db.md (from R1, spec Assumptions, ADR 0001)
 
 ## Knowledge Updated
 
@@ -19,4 +19,4 @@ Most of this spec was written into `dev/` by the pull request that implemented i
 
 ## Archive
 
-Spec directory moved to `specs/archive/006-taskmgr-db-storage/` as a historical record. The references to the spec in `dev/adr/0008-database-enforced-query-limits.md`, `src/internal/app/collect_taskmanager_db.go`, `src/internal/app/environment_kubernetes_test.go` and `tests/helpers/bundle.py` now point at the archive path.
+Spec directory moved to `specs/archive/006-taskmgr-db-storage/` as a historical record. The references to the spec in `dev/adr/0019-database-enforced-query-limits.md`, `src/internal/app/collect_taskmanager_db.go`, `src/internal/app/environment_kubernetes_test.go` and `tests/helpers/bundle.py` now point at the archive path.

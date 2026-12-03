@@ -4,7 +4,7 @@
 
 ## Overview
 
-Conventions for writing and maintaining `infrahub-collect` collectors (`src/internal/app/collect*.go`). A collector gathers one category of diagnostic data into the staging bundle. These rules keep collection safe on degraded instances and keep the bundle trustworthy. Background: [ADR 0002](../adr/0002-non-fatal-timeout-bounded-collectors.md), [ADR 0003](../adr/0003-read-only-collection.md), [ADR 0004](../adr/0004-key-name-secret-masking.md), [ADR 0008](../adr/0008-database-enforced-query-limits.md).
+Conventions for writing and maintaining `infrahub-collect` collectors (`src/internal/app/collect*.go`). A collector gathers one category of diagnostic data into the staging bundle. These rules keep collection safe on degraded instances and keep the bundle trustworthy. Background: [ADR 0002](../adr/0002-non-fatal-timeout-bounded-collectors.md), [ADR 0003](../adr/0003-read-only-collection.md), [ADR 0004](../adr/0004-key-name-secret-masking.md), [ADR 0019](../adr/0019-database-enforced-query-limits.md).
 
 ## Time-bound every subprocess
 
@@ -33,7 +33,7 @@ Any env or configuration dump that can carry secrets MUST pass through `masking.
 
 ## Query the task manager database through `runTaskManagerDBQuery`
 
-A collector that reads the task manager database sends its SQL through `runTaskManagerDBQuery` (`collect_taskmanager_db.go`) and never builds its own `psql` call. The runner applies [ADR 0008](../adr/0008-database-enforced-query-limits.md):
+A collector that reads the task manager database sends its SQL through `runTaskManagerDBQuery` (`collect_taskmanager_db.go`) and never builds its own `psql` call. The runner applies [ADR 0019](../adr/0019-database-enforced-query-limits.md):
 
 - Bounded exec into `task-manager-db`: `psql` runs through `ExecStdinContext`, bounded at the query's limit plus `collectDBQueryGrace`, with the password on stdin. There is no fallback to the unbounded `Exec`, or to an exec that carries the password in its arguments.
 - Read-only session: `PGOPTIONS` sets `default_transaction_read_only=on`. The SQL is built in Go (`storageQuery`, `breakdownCatalogQuery`, `breakdownQuery`) and never contains `SET TRANSACTION READ WRITE`, which would override the read-only default.
@@ -42,7 +42,7 @@ A collector that reads the task manager database sends its SQL through `runTaskM
 - Value-based password masking: the runner replaces the password (`passwordMask`) in the command, stderr and the error text, and in stdout only when the query fails, because a failed query's stdout goes to `<file>.err.txt`. A successful query's stdout is the result that the collector parses, and masking it would corrupt the result when the password is a common word, such as part of event names like `prefect.flow-run.Completed`. A password equal to the user or the database name is not masked, so the reason still names them. Pass the same mask, `passwordMask()` of the resolved credentials, to `writeDumpFailure`.
 - Credentials: get the login from `resolveTaskManagerDBCredentials`, which resolves it once per run. The `env` output it reads from `task-manager` and `task-manager-db` holds secrets: never write it to the bundle or the log. Log only where the credentials came from.
 - Errors: a failed query returns a `*dbQueryError` whose text is the manifest reason, `<kind>: <cause>` or `timed out after <limit>`. Return it from the collector as it is, or, in a collector with several named sub-results, use its text as the item's reason.
-- One JSON value per query: the SQL builds its result with `json_build_object` and `json_agg`, wrapped in `COALESCE(…, '[]'::json)` where the aggregate can be NULL, because `psql -A -t` prints NULL as an empty line that is not JSON. The collector parses that JSON and never splits `psql` text output on delimiters: flow names and event names can contain any character ([ADR 0009](../adr/0009-postgresql-access-through-psql-in-task-manager-db.md)).
+- One JSON value per query: the SQL builds its result with `json_build_object` and `json_agg`, wrapped in `COALESCE(…, '[]'::json)` where the aggregate can be NULL, because `psql -A -t` prints NULL as an empty line that is not JSON. The collector parses that JSON and never splits `psql` text output on delimiters: flow names and event names can contain any character ([ADR 0020](../adr/0020-postgresql-access-through-psql-in-task-manager-db.md)).
 - A query that reads every row of a table is an entry of `breakdownTables`, with its group keys, joins and timestamp column, so that `breakdownQuery` builds its SQL and `TestBreakdownQuery` checks it. Add an entry, not a hand-written query, and keep every join a `LEFT JOIN` through a primary key, so the groups add up to the row count and the nested loop never writes temporary files.
 
 ## Stay read-only

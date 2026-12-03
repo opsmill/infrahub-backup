@@ -172,4 +172,4 @@ The decisions below were checked against the code on `main` (commit `d4e4b34`) a
 
 ## R15. Architecture decision record
 
-- Decision: add `dev/adr/0008-database-enforced-query-limits.md`. It records that queries in the task manager database run with time limits that PostgreSQL enforces, in read-only sessions, with join methods that never write temporary files. The PRD notes that a limit enforced by the database is new for collectors.
+- Decision: add `dev/adr/0019-database-enforced-query-limits.md`. It records that queries in the task manager database run with time limits that PostgreSQL enforces, in read-only sessions, with join methods that never write temporary files. The PRD notes that a limit enforced by the database is new for collectors.

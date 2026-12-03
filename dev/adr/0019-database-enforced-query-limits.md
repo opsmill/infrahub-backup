@@ -1,4 +1,4 @@
-# 8. Task manager database queries run read-only, with time limits that PostgreSQL enforces
+# 19. Task manager database queries run read-only, with time limits that PostgreSQL enforces
 
 **Status**: Accepted
 **Date**: 2026-10-26

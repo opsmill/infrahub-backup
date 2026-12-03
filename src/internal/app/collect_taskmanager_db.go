@@ -194,7 +194,7 @@ var dbSessionParameterAllowlist = []string{
 // task-manager-db: it reads the password from the first line of stdin into
 // PGPASSWORD, then runs psql with the script's arguments. The password is then
 // in the environment of psql only, and in no argument of the docker, kubectl
-// or psql process (ADR 0008).
+// or psql process (ADR 0019).
 const psqlWithPasswordFromStdin = `IFS= read -r PGPASSWORD; export PGPASSWORD; exec psql "$@"`
 
 // buildPsqlCommand returns the command, the environment and the stdin for one
