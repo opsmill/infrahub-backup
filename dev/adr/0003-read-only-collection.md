@@ -12,10 +12,11 @@
 
 `infrahub-collect` never stops, restarts, or scales any container, pod, or workload belonging to the deployment. It uses only read/exec operations (`pods/log`, `pods/exec`, `docker logs`, `docker exec`, `docker stats`, `kubectl top`). The stop/start/scale code paths in the shared backend are simply not reached by the collect plan.
 
-Two deliberate exceptions, both operating on the **tool's own** transient resources, not the deployment's:
+Three deliberate exceptions, all operating on the **tool's own** transient resources, not the deployment's:
 
 - `--benchmark` creates and then removes a short-lived benchmark container/pod it owns.
 - `--include-backup` delegates to `CreateBackup`, whose documented behaviour may stop/restart app containers; this is opt-in and called out in the docs (see ADR 0006).
+- `--allow-external-db-job` lets the task manager database collectors create a short-lived Job to query a database outside the deployment, and delete it after; this is opt-in (added by [ADR 0021](0021-collect-queries-an-external-task-manager-database-on-opt-in.md)).
 
 Neither exception extends to creating or deleting objects that stand in for the deployment's own. Backing up a database that lives **outside** the cluster (spec 007) needs a transient Pod and Secret in the deployment's namespace, so `--include-backup` **declines** when a database resolves as external, naming `infrahub-backup create` as the tool that performs it. The decision above is therefore unqualified: nothing `infrahub-collect` does creates, deletes, or scales a workload in the deployment's namespace. `CreateBackup` is still reused unmodified (ADR 0006) — the run stops at the external path precisely so that this guarantee stays true rather than becoming a carve-out.
 

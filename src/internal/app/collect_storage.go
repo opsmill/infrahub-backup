@@ -176,11 +176,13 @@ func formatOptionalStorageTime(t *time.Time) *string {
 
 // taskManagerDBStorageCollector writes the storage figures of the task manager
 // database to bundle/task-manager-db/storage.json in every run (FR-001 to
-// FR-003). It is skipped when task-manager-db has no replica (FR-010).
+// FR-003). It is skipped when task-manager-db has no replica (FR-010), or when
+// the database runs outside the deployment and cannot be queried
+// (skipTaskManagerDBCollector).
 func taskManagerDBStorageCollector() collector {
 	return collector{
 		name: "task-manager-db-storage",
-		skip: skipWhenTaskManagerDBAbsent,
+		skip: skipTaskManagerDBCollector,
 		run:  collectTaskManagerDBStorage,
 	}
 }
@@ -197,9 +199,16 @@ func collectTaskManagerDBStorage(cc *collectContext) error {
 	}
 	path := filepath.Join(dir, storageFilename)
 	mask := resolveTaskManagerDBCredentials(cc).passwordMask()
+	limit := cc.dbQueryLimit(collectExecTimeout)
+
+	release, err := openTaskManagerDB(cc, 1, limit+collectDBQueryGrace)
+	if err != nil {
+		return err
+	}
+	defer release()
 
 	collectedAt := time.Now()
-	result, err := runTaskManagerDBQuery(cc, dbQuery{sql: storageQuery, limit: cc.dbQueryLimit(collectExecTimeout)})
+	result, err := runTaskManagerDBQuery(cc, dbQuery{sql: storageQuery, limit: limit})
 	if err != nil {
 		if writeErr := writeDumpFailure(path, result.command, err, result.stdout, result.stderr, mask); writeErr != nil {
 			logrus.Warnf("Could not record the failed storage query: %v", writeErr)
@@ -207,7 +216,7 @@ func collectTaskManagerDBStorage(cc *collectContext) error {
 		return err
 	}
 	if result.stderr != "" {
-		logrus.Debugf("stderr from the storage query in %s: %s", taskManagerDBService, result.stderr)
+		logrus.Debugf("stderr from the storage query in %s: %s", serviceTaskManagerDB, result.stderr)
 	}
 
 	report, err := parseStorageReport(result.stdout, collectedAt)
@@ -509,7 +518,8 @@ func compareBreakdownKeys(a, b map[string]*string) int {
 // task manager database to bundle/task-manager-db/storage-breakdown.json when
 // the operator asks for it with --include-task-manager-storage (FR-004 to
 // FR-007). Not being requested takes precedence over the service check, as
-// for --benchmark; without a task-manager-db replica it is skipped (FR-010).
+// for --benchmark; then it is skipped as the storage collector is
+// (skipTaskManagerDBCollector).
 func taskManagerDBStorageBreakdownCollector() collector {
 	return collector{
 		name: "task-manager-db-storage-breakdown",
@@ -517,7 +527,7 @@ func taskManagerDBStorageBreakdownCollector() collector {
 			if !cc.opts.IncludeTaskManagerStorage {
 				return true, "not requested"
 			}
-			return skipWhenTaskManagerDBAbsent(cc)
+			return skipTaskManagerDBCollector(cc)
 		},
 		run: collectTaskManagerDBStorageBreakdown,
 	}
@@ -538,6 +548,15 @@ func collectTaskManagerDBStorageBreakdown(cc *collectContext) error {
 	path := filepath.Join(dir, storageBreakdownFilename)
 	creds := resolveTaskManagerDBCredentials(cc)
 	mask := creds.passwordMask()
+	limit := cc.dbQueryLimit(collectDBQueryTimeout)
+
+	// One catalog query, then one query per table, none of them longer than a
+	// table's.
+	release, err := openTaskManagerDB(cc, 1+len(breakdownTables), limit+collectDBQueryGrace)
+	if err != nil {
+		return err
+	}
+	defer release()
 
 	collectedAt := time.Now()
 	result, err := runTaskManagerDBQuery(cc, dbQuery{sql: breakdownCatalogQuery(), limit: cc.dbQueryLimit(collectExecTimeout)})
@@ -556,7 +575,6 @@ func collectTaskManagerDBStorageBreakdown(cc *collectContext) error {
 		return queryErr
 	}
 
-	limit := cc.dbQueryLimit(collectDBQueryTimeout)
 	breakdown := storageBreakdown{
 		CollectedAt:       formatStorageTime(collectedAt),
 		Database:          creds.database,
@@ -621,7 +639,7 @@ func breakdownTable(cc *collectContext, spec breakdownTableSpec, exists bool, li
 		return table
 	}
 	if result.stderr != "" {
-		logrus.Debugf("stderr from the storage breakdown of table %s in %s: %s", spec.table, taskManagerDBService, result.stderr)
+		logrus.Debugf("stderr from the storage breakdown of table %s in %s: %s", spec.table, serviceTaskManagerDB, result.stderr)
 	}
 
 	table.Status, table.Rows, table.Groups = breakdownTableCollected, &rows, groups

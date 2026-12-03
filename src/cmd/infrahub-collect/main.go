@@ -78,6 +78,7 @@ func addCreateFlags(createCmd *cobra.Command) {
 	var includeQueries bool
 	var benchmark bool
 	var includeTaskManagerStorage bool
+	var allowExternalDBJob bool
 	var telemetryDays int
 	var includeTraces bool
 	var tracesSince, tracesStart, tracesEnd, tracesMinDuration, tracesTempoURL string
@@ -88,6 +89,7 @@ func addCreateFlags(createCmd *cobra.Command) {
 	createCmd.Flags().BoolVar(&includeQueries, "include-queries", false, "Include database query logs (may contain customer data)")
 	createCmd.Flags().BoolVar(&benchmark, "benchmark", false, "Run the OpsMill benchmark and include its results (requires image download; skipped with a warning if unavailable)")
 	createCmd.Flags().BoolVar(&includeTaskManagerStorage, "include-task-manager-storage", false, "Also collect the storage breakdown of the task manager database (reads every row of its run, state, log, event and artifact tables; up to 5 minutes per table)")
+	createCmd.Flags().BoolVar(&allowExternalDBJob, app.AllowExternalDBJobFlag, false, "On Kubernetes, when the task manager database runs outside the deployment, create a short-lived Job in the namespace to query it (needs permission to create and delete Jobs)")
 	createCmd.Flags().IntVar(&telemetryDays, "telemetry-days", 30, "Look-back window in days for the Infrahub product-telemetry export")
 	createCmd.Flags().BoolVar(&includeTraces, "include-traces", false, "Include the traces of slow requests from Tempo (personal data is removed)")
 	createCmd.Flags().StringVar(&tracesSince, "traces-since", "2h", "Collect the traces of this period before now, as a duration such as 30m or 2h")
@@ -103,6 +105,7 @@ func addCreateFlags(createCmd *cobra.Command) {
 	viper.BindPFlag("include-queries", createCmd.Flags().Lookup("include-queries"))
 	viper.BindPFlag("benchmark", createCmd.Flags().Lookup("benchmark"))
 	viper.BindPFlag("include-task-manager-storage", createCmd.Flags().Lookup("include-task-manager-storage"))
+	viper.BindPFlag(app.AllowExternalDBJobFlag, createCmd.Flags().Lookup(app.AllowExternalDBJobFlag))
 	viper.BindPFlag("telemetry-days", createCmd.Flags().Lookup("telemetry-days"))
 	viper.BindPFlag("include-traces", createCmd.Flags().Lookup("include-traces"))
 	for _, name := range app.TraceOptionNames() {
@@ -130,6 +133,7 @@ func resolveCollectOptions() (app.CollectOptions, error) {
 		IncludeQueries:            viper.GetBool("include-queries"),
 		Benchmark:                 viper.GetBool("benchmark"),
 		IncludeTaskManagerStorage: viper.GetBool("include-task-manager-storage"),
+		AllowExternalDBJob:        viper.GetBool(app.AllowExternalDBJobFlag),
 		TelemetryDays:             viper.GetInt("telemetry-days"),
 		Traces:                    traces,
 	}, nil

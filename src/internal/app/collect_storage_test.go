@@ -323,7 +323,7 @@ func useOperatorDBConnection(t *testing.T, password string) {
 func newStorageQueryBackend(t *testing.T, respond func(call dbQueryCall) (string, string, error)) *dbQueryBackend {
 	t.Helper()
 	backend := &dbQueryBackend{fakeCollectBackend: *newFakeCollectBackend()}
-	backend.replicas[taskManagerDBService] = []Replica{{Service: taskManagerDBService, Container: "task-manager-db-1"}}
+	backend.replicas[serviceTaskManagerDB] = []Replica{{Service: serviceTaskManagerDB, Container: "task-manager-db-1"}}
 	backend.respond = func(call dbQueryCall) (string, string, error) {
 		if sql := call.command[len(call.command)-1]; sql != storageQuery {
 			t.Errorf("SQL sent to %s = %q, want storageQuery only", call.service, sql)
@@ -397,8 +397,8 @@ func TestTaskManagerDBStorageCollector_Success(t *testing.T) {
 		t.Fatalf("exec calls = %d, want 1", len(backend.calls))
 	}
 	call := backend.calls[0]
-	if call.service != taskManagerDBService || call.timeout != collectExecTimeout+collectDBQueryGrace {
-		t.Errorf("exec in %q bounded at %s, want %q at %s", call.service, call.timeout, taskManagerDBService, collectExecTimeout+collectDBQueryGrace)
+	if call.service != serviceTaskManagerDB || call.timeout != collectExecTimeout+collectDBQueryGrace {
+		t.Errorf("exec in %q bounded at %s, want %q at %s", call.service, call.timeout, serviceTaskManagerDB, collectExecTimeout+collectDBQueryGrace)
 	}
 	if call.opts == nil || !strings.Contains(call.opts.Env["PGOPTIONS"], "statement_timeout=60000") {
 		t.Errorf("exec options = %+v, want PostgreSQL to enforce the 60-second limit", call.opts)
@@ -1039,7 +1039,7 @@ func newBreakdownQueryBackend(t *testing.T, answer func(query string) breakdownA
 	}
 
 	backend := &dbQueryBackend{fakeCollectBackend: *newFakeCollectBackend()}
-	backend.replicas[taskManagerDBService] = []Replica{{Service: taskManagerDBService, Container: "task-manager-db-1"}}
+	backend.replicas[serviceTaskManagerDB] = []Replica{{Service: serviceTaskManagerDB, Container: "task-manager-db-1"}}
 	backend.respond = func(call dbQueryCall) (string, string, error) {
 		query, ok := queries[call.command[len(call.command)-1]]
 		if !ok {
@@ -1135,7 +1135,7 @@ func TestTaskManagerDBStorageBreakdownCollector_NotRequested(t *testing.T) {
 				return breakdownAnswer{}
 			})
 			if !deployed {
-				delete(backend.replicas, taskManagerDBService)
+				delete(backend.replicas, serviceTaskManagerDB)
 			}
 
 			result, bundleDir := runBreakdownCollector(t, backend, false)
@@ -1157,7 +1157,7 @@ func TestTaskManagerDBStorageBreakdownCollector_NotDeployed(t *testing.T) {
 		t.Errorf("query %s ran although task-manager-db is not deployed", query)
 		return breakdownAnswer{}
 	})
-	delete(backend.replicas, taskManagerDBService)
+	delete(backend.replicas, serviceTaskManagerDB)
 
 	result, bundleDir := runBreakdownCollector(t, backend, true)
 
@@ -1189,8 +1189,8 @@ func TestTaskManagerDBStorageBreakdownCollector_Success(t *testing.T) {
 		if i == 0 {
 			wantBound, wantTimeout, wantBreakdown = collectExecTimeout+collectDBQueryGrace, "statement_timeout=60000", false
 		}
-		if call.service != taskManagerDBService || call.timeout != wantBound {
-			t.Errorf("call %d: exec in %q bounded at %s, want %q at %s", i, call.service, call.timeout, taskManagerDBService, wantBound)
+		if call.service != serviceTaskManagerDB || call.timeout != wantBound {
+			t.Errorf("call %d: exec in %q bounded at %s, want %q at %s", i, call.service, call.timeout, serviceTaskManagerDB, wantBound)
 		}
 		options := call.opts.Env["PGOPTIONS"]
 		if !strings.Contains(options, wantTimeout) || strings.Contains(options, "enable_hashjoin=off") != wantBreakdown {

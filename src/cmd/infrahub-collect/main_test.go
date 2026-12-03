@@ -91,3 +91,35 @@ func TestAddCreateFlags_IncludeTaskManagerStorageHelp(t *testing.T) {
 		t.Errorf("help text = %q, want %q", flag.Usage, want)
 	}
 }
+
+// TestResolveCollectOptions_AllowExternalDBJob covers the opt-in for the Job
+// that queries a task manager database outside the deployment: the flag or
+// its environment variable, and the flag outranks the variable.
+func TestResolveCollectOptions_AllowExternalDBJob(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		env  string
+		want bool
+	}{
+		{name: "neither flag nor variable", want: false},
+		{name: "flag", args: []string{"--allow-external-db-job"}, want: true},
+		{name: "environment variable", env: "true", want: true},
+		{name: "flag set to false outranks the variable", args: []string{"--allow-external-db-job=false"}, env: "true", want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("INFRAHUB_ALLOW_EXTERNAL_DB_JOB", tt.env)
+			createFlagCommand(t, tt.args...)
+
+			opts, err := resolveCollectOptions()
+			if err != nil {
+				t.Fatalf("resolveCollectOptions() = %v, want nil", err)
+			}
+			if opts.AllowExternalDBJob != tt.want {
+				t.Errorf("AllowExternalDBJob = %v, want %v", opts.AllowExternalDBJob, tt.want)
+			}
+		})
+	}
+}

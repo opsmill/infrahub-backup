@@ -36,6 +36,7 @@ Any env or configuration dump that can carry secrets MUST pass through `masking.
 A collector that reads the task manager database sends its SQL through `runTaskManagerDBQuery` (`collect_taskmanager_db.go`) and never builds its own `psql` call. The runner applies [ADR 0019](../adr/0019-database-enforced-query-limits.md):
 
 - Bounded exec into `task-manager-db`: `psql` runs through `ExecStdinContext`, bounded at the query's limit plus `collectDBQueryGrace`, with the password on stdin. There is no fallback to the unbounded `Exec`, or to an exec that carries the password in its arguments.
+- A database outside the deployment: the collector calls `openTaskManagerDB` before its first query, with the number of queries it runs and their longest bound, and defers the release. While the session is open, the runner sends `psql` to the session's workload through `execBoundedSeparate`, with the login already in the workload's environment and the TLS settings of `postgresClientEnv`. Inside the deployment, `openTaskManagerDB` does nothing.
 - Read-only session: `PGOPTIONS` sets `default_transaction_read_only=on`. The SQL is built in Go (`storageQuery`, `breakdownCatalogQuery`, `breakdownQuery`) and never contains `SET TRANSACTION READ WRITE`, which would override the read-only default.
 - A limit that PostgreSQL enforces: `PGOPTIONS` sets `statement_timeout` from `dbQuery.limit`, so the query stops on the server even when the tool has stopped waiting. Use `collectExecTimeout` for a query that reads only the catalog and statistics and `collectDBQueryTimeout` for a query that reads every row of a table, and pass the limit through `cc.dbQueryLimit` so the end-to-end tests can lower it. Set `dbQuery.breakdown` on a query that reads every row, so hash joins, merge joins and parallel workers are off and the query writes no temporary files.
 - Only parameters that any user can set: PostgreSQL rejects the connection when the login cannot set a parameter in `PGOPTIONS`. Check a new parameter on a database owner without superuser rights, then add it to `dbSessionParameterAllowlist`.
@@ -47,7 +48,7 @@ A collector that reads the task manager database sends its SQL through `runTaskM
 
 ## Stay read-only
 
-A collector must never stop, restart, or scale a deployment workload. Use only read/exec operations. The sole permitted mutations are the tool's **own** transient resources (the `--benchmark` container/pod it creates and deletes) and the opt-in `--include-backup` delegation.
+A collector must never stop, restart, or scale a deployment workload. Use only read/exec operations. The sole permitted mutations are the tool's **own** transient resources (the `--benchmark` container/pod it creates and deletes, and the query Job of the task manager database collectors with `--allow-external-db-job`, [ADR 0021](../adr/0021-collect-queries-an-external-task-manager-database-on-opt-in.md)) and the opt-in `--include-backup` delegation. A transient workload for a database outside the deployment comes only from `startExternalQueryWorkload`, which creates a Job only when the operator allowed it; `externalCaptureOps` stays refused for the whole collect run.
 
 ## Don't mutate shared backend helpers — add bounded variants
 

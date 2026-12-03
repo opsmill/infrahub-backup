@@ -30,7 +30,8 @@ under `specs/archive/`.
 - [0017-database-tools-in-the-infrahub-backup-image.md](adr/0017-database-tools-in-the-infrahub-backup-image.md) - The database tools ship in the infrahub-backup image
 - [0018-transient-workload-is-a-job.md](adr/0018-transient-workload-is-a-job.md) - The transient workload is a Job that owns its pod and its credential Secret
 - [0019-database-enforced-query-limits.md](adr/0019-database-enforced-query-limits.md) - Task manager database queries run read-only, with time limits that PostgreSQL enforces
-- [0020-postgresql-access-through-psql-in-task-manager-db.md](adr/0020-postgresql-access-through-psql-in-task-manager-db.md) - PostgreSQL is reached only through `psql`, `pg_dump` and `pg_restore` inside `task-manager-db`; no database client
+- [0020-postgresql-access-through-psql-in-task-manager-db.md](adr/0020-postgresql-access-through-psql-in-task-manager-db.md) - A task manager database in the deployment is reached only through `psql`, `pg_dump` and `pg_restore` inside `task-manager-db`; no database client
+- [0021-collect-queries-an-external-task-manager-database-on-opt-in.md](adr/0021-collect-queries-an-external-task-manager-database-on-opt-in.md) - `infrahub-collect` queries an external task manager database from its own process, or from a Job only on opt-in
 
 ## Current Knowledge
 
