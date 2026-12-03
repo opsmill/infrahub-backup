@@ -95,8 +95,8 @@ func commandError(err error, output string) error {
 // ExecStdinContext runs a command in a service container with stdin, limited
 // by timeout, and returns stdout and stderr apart. It is the collect-only,
 // time-limited variant of ExecWritePipe.
-func (d *DockerBackend) ExecStdinContext(ctx context.Context, timeout time.Duration, service string, command []string, stdin []byte) (string, string, error) {
-	return d.executor.runCommandStdinSeparateContext(ctx, timeout, stdin, "docker", d.buildExecArgs(service, command, nil)...)
+func (d *DockerBackend) ExecStdinContext(ctx context.Context, timeout time.Duration, service string, command []string, opts *ExecOptions, stdin []byte) (string, string, error) {
+	return d.executor.runCommandStdinSeparateContext(ctx, timeout, stdin, "docker", d.buildExecArgs(service, command, opts)...)
 }
 
 // portForwardLine matches the line kubectl port-forward prints when it is
@@ -157,12 +157,10 @@ func isForbidden(output string) bool {
 // ExecStdinContext runs a command in the service's pod with stdin, limited by
 // timeout, and returns stdout and stderr apart. Pod resolution is limited too.
 // It is the collect-only, time-limited variant of ExecWritePipe.
-func (k *KubernetesBackend) ExecStdinContext(ctx context.Context, timeout time.Duration, service string, command []string, stdin []byte) (string, string, error) {
-	pod, err := k.getPodForServiceContext(ctx, timeout, service)
+func (k *KubernetesBackend) ExecStdinContext(ctx context.Context, timeout time.Duration, service string, command []string, opts *ExecOptions, stdin []byte) (string, string, error) {
+	args, err := k.buildExecArgsContext(ctx, timeout, service, command, opts, true)
 	if err != nil {
 		return "", "", err
 	}
-	args := []string{"exec", "-i", "-n", k.namespace, pod, "--"}
-	args = append(args, command...)
 	return k.executor.runCommandStdinSeparateContext(ctx, timeout, stdin, "kubectl", args...)
 }
