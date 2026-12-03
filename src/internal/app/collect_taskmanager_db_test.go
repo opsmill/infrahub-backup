@@ -761,7 +761,7 @@ func TestPasswordMask(t *testing.T) {
 	}
 }
 
-// dbQueryCall is one ExecSeparateInputContext call that dbQueryBackend
+// dbQueryCall is one ExecStdinContext call that dbQueryBackend
 // received.
 type dbQueryCall struct {
 	timeout time.Duration
@@ -781,13 +781,13 @@ type dbQueryBackend struct {
 	calls   []dbQueryCall
 }
 
-func (b *dbQueryBackend) ExecSeparateInputContext(ctx context.Context, timeout time.Duration, service string, command []string, opts *ExecOptions, input string) (string, string, error) {
-	call := dbQueryCall{timeout: timeout, service: service, command: command, opts: opts, input: input}
+func (b *dbQueryBackend) ExecStdinContext(ctx context.Context, timeout time.Duration, service string, command []string, opts *ExecOptions, stdin []byte) (string, string, error) {
+	call := dbQueryCall{timeout: timeout, service: service, command: command, opts: opts, input: string(stdin)}
 	b.calls = append(b.calls, call)
 	return b.respond(call)
 }
 
-var _ inputExecer = (*dbQueryBackend)(nil)
+var _ stdinExecer = (*dbQueryBackend)(nil)
 
 // newDBQueryContext returns a collect context whose task manager database
 // credentials are already resolved, so no env lookup runs.

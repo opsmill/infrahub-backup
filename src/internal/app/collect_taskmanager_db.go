@@ -490,7 +490,7 @@ func runTaskManagerDBQuery(cc *collectContext, q dbQuery) (dbQueryResult, error)
 	// Only the bounded exec with stdin is allowed on the collect path; there is
 	// no fallback to the unbounded Exec, or to an exec that would carry the
 	// password in its arguments.
-	execer, ok := cc.backend.(inputExecer)
+	execer, ok := cc.backend.(stdinExecer)
 	if !ok {
 		return result, &dbQueryError{
 			kind:   dbQueryFailed,
@@ -499,7 +499,7 @@ func runTaskManagerDBQuery(cc *collectContext, q dbQuery) (dbQueryResult, error)
 		}
 	}
 
-	stdout, stderr, err := execer.ExecSeparateInputContext(cc.ctx, q.limit+collectDBQueryGrace, taskManagerDBService, command, &ExecOptions{Env: env}, stdin)
+	stdout, stderr, err := execer.ExecStdinContext(cc.ctx, q.limit+collectDBQueryGrace, taskManagerDBService, command, &ExecOptions{Env: env}, []byte(stdin))
 	result.stderr = mask(stderr)
 	if err != nil {
 		// A failed query's stdout goes to <file>.err.txt as diagnostics.

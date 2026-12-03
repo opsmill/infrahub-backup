@@ -1130,7 +1130,6 @@ var (
 	_ contextExecer         = (*KubernetesBackend)(nil)
 	_ replicaExecer         = (*KubernetesBackend)(nil)
 	_ separateExecer        = (*KubernetesBackend)(nil)
-	_ inputExecer           = (*KubernetesBackend)(nil)
 	_ separateReplicaExecer = (*KubernetesBackend)(nil)
 	_ contextCopier         = (*KubernetesBackend)(nil)
 	_ replicaCopier         = (*KubernetesBackend)(nil)
@@ -1177,16 +1176,6 @@ func (k *KubernetesBackend) ExecSeparateContext(ctx context.Context, timeout tim
 		return "", "", err
 	}
 	return k.executor.runCommandSeparateContext(ctx, timeout, "kubectl", args...)
-}
-
-// ExecSeparateInputContext is ExecSeparateContext with input written to the
-// command's stdin, which kubectl exec -i forwards to the command.
-func (k *KubernetesBackend) ExecSeparateInputContext(ctx context.Context, timeout time.Duration, service string, command []string, opts *ExecOptions, input string) (string, string, error) {
-	args, err := k.buildExecArgsContext(ctx, timeout, service, command, opts, true)
-	if err != nil {
-		return "", "", err
-	}
-	return k.executor.runCommandSeparateInputContext(ctx, timeout, input, "kubectl", args...)
 }
 
 // ExecReplicaSeparate is ExecReplica with stdout and stderr kept apart (see
