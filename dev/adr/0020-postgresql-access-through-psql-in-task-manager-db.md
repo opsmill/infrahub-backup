@@ -1,4 +1,4 @@
-# 9. PostgreSQL is reached only through `psql`, `pg_dump` and `pg_restore` inside `task-manager-db`
+# 20. PostgreSQL is reached only through `psql`, `pg_dump` and `pg_restore` inside `task-manager-db`
 
 **Status**: Accepted
 **Date**: 2026-11-12
@@ -19,10 +19,10 @@ The tool has no PostgreSQL client library. The Prefect connection URL is parsed 
 ## Consequences
 
 - The `task-manager-db` image must ship `psql`, `pg_dump`, `pg_restore` and `sh`. The official `postgres`, Bitnami and CloudNativePG images do. Without `psql`, the collectors record `psql missing: <cause>` and the bundle is still produced.
-- The tool needs only the privileges of the database owner, and no superuser right: the owner reads its own tables and the statistics views, and every session parameter the tool sets is one that any role can set (ADR 0008). The non-superuser `prefect` role that the Infrahub production deployment documentation describes, owner of the `prefect` database and of the `public` schema, works for both collectors and for `infrahub-backup create`. This was checked on 2026-11-12 against `postgres:18-alpine` with password authentication required on `localhost`.
+- The tool needs only the privileges of the database owner, and no superuser right: the owner reads its own tables and the statistics views, and every session parameter the tool sets is one that any role can set (ADR 0019). The non-superuser `prefect` role that the Infrahub production deployment documentation describes, owner of the `prefect` database and of the `public` schema, works for both collectors and for `infrahub-backup create`. This was checked on 2026-11-12 against `postgres:18-alpine` with password authentication required on `localhost`.
 - A PostgreSQL server outside the deployment cannot be reached. Without a `task-manager-db` service, the collectors are `skipped` with the reason `service not deployed; the task manager may use an external PostgreSQL server`.
 - `go.mod` carries no database driver, so database work does not change the Nix vendor hash or the cross-compilation.
-- The credentials must reach the process inside the container. `infrahub-collect` writes the password on stdin (ADR 0008); `infrahub-backup create` still passes it as `-e PGPASSWORD=<password>` or `env PGPASSWORD=<password>`.
+- The credentials must reach the process inside the container. `infrahub-collect` writes the password on stdin (ADR 0019); `infrahub-backup create` still passes it as `-e PGPASSWORD=<password>` or `env PGPASSWORD=<password>`.
 
 ## Alternatives Considered
 

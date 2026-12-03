@@ -97,7 +97,7 @@ docs/docs/collect/index.mdx                 # "What a bundle contains"
 docs/docs/collect/create.mdx                # how to collect the breakdown, upgrade warning
 docs/docs/reference/commands.mdx            # flag and bundle tables
 docs/docs/reference/configuration.mdx       # flag and environment variable
-dev/adr/0008-database-enforced-query-limits.md   # new ADR (research R15)
+dev/adr/0019-database-enforced-query-limits.md   # new ADR (research R15)
 dev/guidelines/collectors.md                # timeout-wrapping exception, database query rule
 dev/knowledge/infrahub-collect.md           # bundle layout and flag table
 changelog/181.added.md                      # towncrier fragment

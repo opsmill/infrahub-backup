@@ -27,8 +27,10 @@ under `specs/archive/`.
 - [0014-separate-external-restore-authorisation.md](adr/0014-separate-external-restore-authorisation.md) - External restore needs its own authorisation; the granting channel is recorded
 - [0015-verify-by-default-external-tls.md](adr/0015-verify-by-default-external-tls.md) - External connections encrypted and verified by default, one operator opt-out
 - [0016-single-ownership-decider.md](adr/0016-single-ownership-decider.md) - One ownership decider from label evidence and release prefixes, never a bare name
-- [0008-database-enforced-query-limits.md](adr/0008-database-enforced-query-limits.md) - Task manager database queries run read-only, with time limits that PostgreSQL enforces
-- [0009-postgresql-access-through-psql-in-task-manager-db.md](adr/0009-postgresql-access-through-psql-in-task-manager-db.md) - PostgreSQL is reached only through `psql`, `pg_dump` and `pg_restore` inside `task-manager-db`; no database client
+- [0017-database-tools-in-the-infrahub-backup-image.md](adr/0017-database-tools-in-the-infrahub-backup-image.md) - The database tools ship in the infrahub-backup image
+- [0018-transient-workload-is-a-job.md](adr/0018-transient-workload-is-a-job.md) - The transient workload is a Job that owns its pod and its credential Secret
+- [0019-database-enforced-query-limits.md](adr/0019-database-enforced-query-limits.md) - Task manager database queries run read-only, with time limits that PostgreSQL enforces
+- [0020-postgresql-access-through-psql-in-task-manager-db.md](adr/0020-postgresql-access-through-psql-in-task-manager-db.md) - PostgreSQL is reached only through `psql`, `pg_dump` and `pg_restore` inside `task-manager-db`; no database client
 
 ## Current Knowledge
 
