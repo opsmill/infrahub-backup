@@ -482,16 +482,167 @@ func (iops *InfrahubOps) startAppContainers(services []string) error {
 	return nil
 }
 
+// wipeTransientData deletes the messages of Infrahub's message bus and the keys
+// of the cache. A restore calls it before it stops the Infrahub services, so
+// the services that read the message bus settings are still running.
+//
+// The message bus is cleared the way the driver Infrahub uses stores it: with
+// the RabbitMQ driver, the default, its queues are deleted through rabbitmqctl
+// in message-queue; with the Redis driver, its keys are deleted through
+// Infrahub's own connection settings (see deleteMessageBusKeys), whichever
+// Redis they name. When the driver cannot be read, the RabbitMQ path runs, as
+// it did before the Redis driver existed.
 func (iops *InfrahubOps) wipeTransientData() error {
 	logrus.Info("Wiping cache and message queue data...")
 
-	if err := iops.deleteMessageQueues(); err != nil {
-		logrus.Warnf("Failed to wipe message queue data: %v", err)
+	bus, err := iops.readMessageBus()
+	switch {
+	case err != nil:
+		logrus.Warnf("Could not read which message bus driver Infrahub uses, so the restore deletes the RabbitMQ queues: %v", err)
+		iops.wipeRabbitMQ()
+	case bus.driver == messageBusDriverRedis:
+		logrus.Infof("Infrahub uses the Redis message bus driver; deleting its keys through %s", bus.component)
+		if err := iops.deleteMessageBusKeys(bus.component); err != nil {
+			logrus.Warnf("Failed to delete the message bus keys, so messages sent before the restore can be delivered after it: %v", err)
+		}
+	default:
+		iops.wipeRabbitMQ()
 	}
 	if err := iops.deleteCacheKeys(); err != nil {
 		logrus.Warnf("Failed to wipe cache data: %v", err)
 	}
 	logrus.Info("Transient data wiped")
+	return nil
+}
+
+// wipeRabbitMQ deletes the queues of the RabbitMQ message bus and reports a
+// failure as a warning.
+func (iops *InfrahubOps) wipeRabbitMQ() {
+	if err := iops.deleteMessageQueues(); err != nil {
+		logrus.Warnf("Failed to wipe message queue data: %v", err)
+	}
+}
+
+// messageBusDriverRedis is the INFRAHUB_BROKER_DRIVER value that selects
+// Infrahub's Redis message bus driver. RabbitMQ ("rabbitmq") is the default.
+const messageBusDriverRedis = "redis"
+
+// messageBusComponents are the services whose environment is read for the
+// message bus driver, in the order they are asked. Both run Infrahub with the
+// same settings; task-worker answers when infrahub-server is down, for example
+// after an earlier restore failed partway.
+var messageBusComponents = []string{componentInfrahubServer, "task-worker"}
+
+// messageBus is what a restore needs to know about Infrahub's message bus: the
+// driver, and the service whose environment named it, which is where the Redis
+// keys are deleted from.
+type messageBus struct {
+	driver    string
+	component string
+}
+
+// readMessageBus reads INFRAHUB_BROKER_DRIVER from the environment of the
+// first service in messageBusComponents that answers. An unset driver is
+// RabbitMQ, Infrahub's default. A driver set only in an Infrahub configuration
+// file, and not in the environment, is not read here.
+func (iops *InfrahubOps) readMessageBus() (messageBus, error) {
+	var errs []error
+	for _, component := range messageBusComponents {
+		envOut, err := iops.execOutput(component, []string{"env"})
+		if err != nil {
+			errs = append(errs, fmt.Errorf("failed to read the environment of %s: %w", component, err))
+			continue
+		}
+		driver := strings.ToLower(strings.TrimSpace(envValues(envOut)["INFRAHUB_BROKER_DRIVER"]))
+		if driver == "" {
+			driver = "rabbitmq"
+		}
+		return messageBus{driver: driver, component: component}, nil
+	}
+	return messageBus{}, errors.Join(errs...)
+}
+
+// messageBusKeysScript deletes the keys of Infrahub's Redis message bus and
+// prints one JSON line: the driver, the namespace, and the number of keys it
+// deleted, or null when the settings do not select the Redis driver.
+//
+// It runs with Python in an Infrahub service and connects with Infrahub's own
+// broker settings and connection builder, so it reaches the message bus
+// wherever those settings point: the cache Redis, another Redis, a TLS
+// endpoint or a Sentinel deployment. The credentials stay in that service; they
+// are not on any command line.
+//
+// It deletes only the keys under the broker namespace (INFRAHUB_BROKER_NAMESPACE,
+// default "infrahub"): the streams "<namespace>:events", "<namespace>:rpcs"
+// and "<namespace>:callback:<worker>", the delayed messages, their delivery
+// attempts and the two dead-message lists. The namespace is escaped for the
+// SCAN pattern, so a namespace with a glob character matches only itself.
+// Infrahub logs to stdout, so the result is the last line.
+const messageBusKeysScript = `import asyncio
+import json
+import sys
+
+from infrahub import config
+
+
+async def delete_keys(broker):
+    from infrahub.redis_connection import build_broker_redis_connection
+
+    client = build_broker_redis_connection(broker)
+    pattern = "".join("\\" + char if char in "*?[]\\" else char for char in broker.namespace) + ":*"
+    deleted = 0
+    try:
+        async for key in client.scan_iter(match=pattern, count=1000):
+            deleted += await client.unlink(key)
+    finally:
+        await client.aclose()
+    return deleted
+
+
+try:
+    config.SETTINGS.initialize()
+    broker = config.SETTINGS.broker
+    result = {"driver": str(broker.driver.value), "namespace": broker.namespace, "deleted": None}
+    if result["driver"] == "redis":
+        result["deleted"] = asyncio.run(delete_keys(broker))
+except Exception as exc:
+    sys.stderr.write("%s: %s\n" % (type(exc).__name__, exc))
+    sys.exit(1)
+print(json.dumps(result))
+`
+
+// messageBusKeysResult is the line messageBusKeysScript prints.
+type messageBusKeysResult struct {
+	Driver    string `json:"driver"`
+	Namespace string `json:"namespace"`
+	Deleted   *int   `json:"deleted"`
+}
+
+// deleteMessageBusKeys deletes the keys of Infrahub's Redis message bus by
+// running messageBusKeysScript in component.
+//
+// When the message bus shares the cache Redis, deleteCacheKeys deletes the
+// same keys again a moment later, with every other key of the cache. The
+// script is what reaches a message bus on another Redis, which the tool cannot
+// reach through the cache service: the address, credentials and TLS settings
+// of that Redis are in Infrahub's settings only.
+func (iops *InfrahubOps) deleteMessageBusKeys(component string) error {
+	output, err := iops.execOutput(component, []string{"python", "-c", messageBusKeysScript})
+	if err != nil {
+		return fmt.Errorf("failed to delete the message bus keys through %s: %w", component, err)
+	}
+	lines := nonEmptyLines(output)
+	if len(lines) == 0 {
+		return fmt.Errorf("the message bus key deletion in %s printed no result", component)
+	}
+	var result messageBusKeysResult
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &result); err != nil {
+		return fmt.Errorf("the message bus key deletion in %s printed %q: %w", component, lines[len(lines)-1], err)
+	}
+	if result.Deleted == nil {
+		return fmt.Errorf("the Infrahub settings in %s select the %q message bus driver, not %q, so no keys were deleted", component, result.Driver, messageBusDriverRedis)
+	}
+	logrus.Infof("Deleted message bus keys: %d (namespace %s)", *result.Deleted, result.Namespace)
 	return nil
 }
 
@@ -602,7 +753,9 @@ func (iops *InfrahubOps) redisCLI(args ...string) (string, error) {
 }
 
 // transientDataExecTimeout bounds each command that wipeTransientData runs in
-// a service. Each returns in under a second on a running service.
+// a service. Each returns within a few seconds on a running service; the
+// message bus key deletion takes the longest, because Python imports Infrahub
+// first.
 const transientDataExecTimeout = 60 * time.Second
 
 // rabbitmqVhost is one entry of `rabbitmqctl list_vhosts --formatter json name`.

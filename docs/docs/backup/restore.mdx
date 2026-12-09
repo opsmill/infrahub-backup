@@ -88,6 +88,17 @@ The restore process will:
 5. Restore PostgreSQL task manager
 6. Restart all services
 
+### Cache and message bus data the restore deletes
+
+Before it stops the Infrahub services, the restore deletes the keys of every database of the `cache` Redis and the messages of the Infrahub message bus, so that Infrahub does not process messages sent before the restore.
+
+The restore reads the message bus driver from `INFRAHUB_BROKER_DRIVER` in the environment of the `infrahub-server` container, or of the `task-worker` container when `infrahub-server` does not answer. A driver set only in the Infrahub configuration file is not read. How the restore deletes the messages depends on the driver:
+
+- RabbitMQ, the default driver, or a driver that could not be read because neither container answered: the restore deletes the queues of every virtual host in the `message-queue` service with `rabbitmqctl`, except the exclusive queues of connected clients.
+- Redis, an experimental driver: the restore runs a Python script in the container it read the driver from. The script connects with the message bus settings of Infrahub and deletes the keys whose names start with the message bus namespace followed by `:`. The namespace is `INFRAHUB_BROKER_NAMESPACE`, `infrahub` by default. The script reaches the message bus whether it uses the `cache` Redis or another Redis.
+
+When a deletion fails, the restore logs a warning and continues.
+
 ### Restore from S3
 
 Restore directly from S3 or S3-compatible storage using an `s3://` URI:

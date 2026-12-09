@@ -17,13 +17,20 @@ import (
 // deleteMessageQueues makes and the redis-cli calls that flushCache makes, and
 // records every command run in a container. ctl and redis return the stdout,
 // stderr and error of one rabbitmqctl or redis-cli call, given its arguments.
+//
+// env is the output of `env` in each service that answers it; a service not
+// in env fails the call, as a stopped container does. python answers the
+// message bus key deletion, given the service it runs in.
 type fakeTransientDataBackend struct {
 	bareBackend
-	ctl        func(args []string) (string, string, error)
-	redis      func(args []string) (string, string, error)
-	execs      [][]string
-	ctlCalls   [][]string
-	redisCalls [][]string
+	ctl         func(args []string) (string, string, error)
+	redis       func(args []string) (string, string, error)
+	env         map[string]string
+	python      func(service string) (string, string, error)
+	execs       [][]string
+	ctlCalls    [][]string
+	redisCalls  [][]string
+	pythonCalls []string
 }
 
 func (f *fakeTransientDataBackend) Exec(service string, command []string, opts *ExecOptions) (string, error) {
@@ -40,6 +47,14 @@ func (f *fakeTransientDataBackend) ExecSeparateContext(ctx context.Context, time
 	case service == "cache" && len(command) > 3 && reflect.DeepEqual(command[:4], []string{"sh", "-c", redisCLIScript, "redis-cli"}):
 		f.redisCalls = append(f.redisCalls, command[4:])
 		return f.redis(command[4:])
+	case reflect.DeepEqual(command, []string{"env"}):
+		if out, ok := f.env[service]; ok {
+			return out, "", nil
+		}
+		return "", "service \"" + service + "\" is not running", errors.New("exit status 1")
+	case reflect.DeepEqual(command, []string{"python", "-c", messageBusKeysScript}) && f.python != nil:
+		f.pythonCalls = append(f.pythonCalls, service)
+		return f.python(service)
 	}
 	return "", "", errors.New("unexpected command")
 }
@@ -66,6 +81,9 @@ func newFakeTransientDataBackend(queues map[string]string, failDelete map[string
 		vhosts = append(vhosts, `{"name":"`+vhost+`"}`)
 	}
 	f := &fakeTransientDataBackend{bareBackend: bareBackend{name: "docker"}}
+	// A server on the default RabbitMQ driver, as Infrahub's Docker Compose
+	// file configures it.
+	f.env = map[string]string{"infrahub-server": "PATH=/usr/local/bin:/usr/bin\nINFRAHUB_BROKER_ADDRESS=message-queue\n"}
 	f.ctl = func(args []string) (string, string, error) {
 		switch args[0] {
 		case "list_vhosts":
@@ -193,9 +211,9 @@ func TestDeleteMessageQueues_StopsWhenTheVhostsCannotBeListed(t *testing.T) {
 	}
 }
 
-// TestWipeTransientData_DeletesNoFiles checks that the wipe empties the message
-// queue through rabbitmqctl and the cache through redis-cli, and never deletes
-// files under a running service.
+// TestWipeTransientData_DeletesNoFiles checks that the wipe reads the message
+// bus driver from the server, empties the message queue through rabbitmqctl and
+// the cache through redis-cli, and never deletes files under a running service.
 func TestWipeTransientData_DeletesNoFiles(t *testing.T) {
 	backend := newFakeTransientDataBackend(map[string]string{
 		"/": `[{"name":"infrahub.rpcs","exclusive":false}]`,
@@ -208,10 +226,11 @@ func TestWipeTransientData_DeletesNoFiles(t *testing.T) {
 
 	for _, command := range backend.execs {
 		switch {
+		case command[0] == "infrahub-server" && reflect.DeepEqual(command[1:], []string{"env"}):
 		case command[0] == "message-queue" && command[1] == "rabbitmqctl":
 		case command[0] == "cache" && command[1] == "sh" && command[3] == redisCLIScript:
 		default:
-			t.Errorf("ran %v, want only rabbitmqctl in message-queue and redis-cli in cache", command)
+			t.Errorf("ran %v, want only env in infrahub-server, rabbitmqctl in message-queue and redis-cli in cache", command)
 		}
 	}
 	if got := backend.deleteCalls(); !reflect.DeepEqual(got, []string{"/ infrahub.rpcs"}) {
@@ -226,6 +245,296 @@ func TestWipeTransientData_DeletesNoFiles(t *testing.T) {
 	if !reflect.DeepEqual(backend.redisCalls, want) {
 		t.Errorf("redis-cli calls = %q, want %q", backend.redisCalls, want)
 	}
+}
+
+// redisDriverEnv is the environment of an Infrahub service whose message bus
+// runs on the cache Redis, as infrahub-testcontainers configures it.
+const redisDriverEnv = "INFRAHUB_BROKER_DRIVER=redis\nINFRAHUB_BROKER_ADDRESS=cache\n"
+
+// messageBusKeysOutput is what messageBusKeysScript prints after it deleted 7
+// keys: Infrahub's own log lines, then the result.
+const messageBusKeysOutput = `{"event": "INFRAHUB_BROKER_URL is set and supersedes the scalar broker connection settings", "level": "warning"}
+{"driver": "redis", "namespace": "infrahub", "deleted": 7}
+`
+
+// TestWipeTransientData_RedisDriver checks that a deployment whose message bus
+// runs on Redis has its message bus keys deleted through the Infrahub service
+// that named the driver, that rabbitmqctl is not run, and that the cache keys
+// are still deleted.
+func TestWipeTransientData_RedisDriver(t *testing.T) {
+	tests := []struct {
+		name          string
+		env           map[string]string
+		wantComponent string
+	}{
+		{
+			name:          "the server names the driver",
+			env:           map[string]string{"infrahub-server": redisDriverEnv},
+			wantComponent: "infrahub-server",
+		},
+		{
+			// infrahub-server can be down, for example after an earlier
+			// restore failed partway; the worker runs with the same settings.
+			name:          "the worker names the driver when the server does not answer",
+			env:           map[string]string{"task-worker": redisDriverEnv},
+			wantComponent: "task-worker",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			backend := newFakeTransientDataBackend(nil, nil)
+			backend.env = tt.env
+			backend.python = func(string) (string, string, error) { return messageBusKeysOutput, "", nil }
+			iops := &InfrahubOps{backend: backend}
+
+			if err := iops.wipeTransientData(); err != nil {
+				t.Fatalf("wipeTransientData() = %v, want nil", err)
+			}
+			if len(backend.ctlCalls) > 0 {
+				t.Errorf("rabbitmqctl calls = %v, want none: the deployment does not use RabbitMQ", backend.ctlCalls)
+			}
+			if !reflect.DeepEqual(backend.pythonCalls, []string{tt.wantComponent}) {
+				t.Errorf("message bus key deletion ran in %v, want [%s]", backend.pythonCalls, tt.wantComponent)
+			}
+			if len(backend.redisCalls) == 0 {
+				t.Error("redis-cli was not run, want the cache keys deleted too")
+			}
+		})
+	}
+}
+
+// TestWipeTransientData_UnreadableDriver checks that a deployment whose
+// Infrahub services cannot be asked for the driver has its RabbitMQ queues
+// deleted, as before the Redis driver existed.
+func TestWipeTransientData_UnreadableDriver(t *testing.T) {
+	backend := newFakeTransientDataBackend(map[string]string{
+		"/": `[{"name":"infrahub.rpcs","exclusive":false}]`,
+	}, nil)
+	backend.env = nil
+	iops := &InfrahubOps{backend: backend}
+
+	if err := iops.wipeTransientData(); err != nil {
+		t.Fatalf("wipeTransientData() = %v, want nil", err)
+	}
+	if got := backend.deleteCalls(); !reflect.DeepEqual(got, []string{"/ infrahub.rpcs"}) {
+		t.Errorf("deleted %v, want [/ infrahub.rpcs]", got)
+	}
+	if len(backend.pythonCalls) > 0 {
+		t.Errorf("message bus key deletion ran in %v, want none", backend.pythonCalls)
+	}
+}
+
+// TestDeleteMessageBusKeys checks how the result of messageBusKeysScript is
+// read: the last line after Infrahub's own log lines, a refusal when the
+// settings in the container do not select the Redis driver, and the script's
+// error on one line when it fails.
+func TestDeleteMessageBusKeys(t *testing.T) {
+	tests := []struct {
+		name    string
+		stdout  string
+		stderr  string
+		err     error
+		wantErr string
+	}{
+		{name: "keys deleted", stdout: messageBusKeysOutput},
+		{
+			name:    "settings that do not select the Redis driver",
+			stdout:  `{"driver": "rabbitmq", "namespace": "infrahub", "deleted": null}`,
+			wantErr: `select the "rabbitmq" message bus driver`,
+		},
+		{
+			name:    "a Redis that refuses the credentials",
+			stderr:  "AuthenticationError: invalid username-password pair or user is disabled.\n",
+			err:     errors.New("exit status 1"),
+			wantErr: "AuthenticationError: invalid username-password pair",
+		},
+		{
+			name:    "no result line",
+			stdout:  "\n",
+			wantErr: "printed no result",
+		},
+		{
+			name:    "a result that is not JSON",
+			stdout:  "Traceback (most recent call last):",
+			wantErr: "printed \"Traceback",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			backend := newFakeTransientDataBackend(nil, nil)
+			backend.python = func(string) (string, string, error) { return tt.stdout, tt.stderr, tt.err }
+			iops := &InfrahubOps{backend: backend}
+
+			err := iops.deleteMessageBusKeys("infrahub-server")
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("deleteMessageBusKeys() = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("deleteMessageBusKeys() = %v, want an error containing %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// fakeInfrahubModules stand in for the two Infrahub modules that
+// messageBusKeysScript imports. The settings come from FAKE_* variables, the
+// Redis client holds the keys in FAKE_KEYS and matches them the way Redis
+// matches a SCAN pattern, and every call is written to FAKE_LOG.
+var fakeInfrahubModules = map[string]string{
+	"infrahub/__init__.py": "",
+	"infrahub/config.py": `import enum
+import os
+
+
+class BrokerDriver(str, enum.Enum):
+    RabbitMQ = "rabbitmq"
+    Redis = "redis"
+
+
+class BrokerSettings:
+    def __init__(self):
+        self.driver = BrokerDriver(os.environ["FAKE_BROKER_DRIVER"])
+        self.namespace = os.environ["FAKE_BROKER_NAMESPACE"]
+
+
+class ConfiguredSettings:
+    broker = None
+
+    def initialize(self):
+        print('{"event": "a log line Infrahub writes to stdout"}')
+        if os.environ.get("FAKE_SETTINGS_ERROR"):
+            raise ValueError(os.environ["FAKE_SETTINGS_ERROR"])
+        self.broker = BrokerSettings()
+
+
+SETTINGS = ConfiguredSettings()
+`,
+	"infrahub/redis_connection.py": `import os
+import re
+
+
+def log(line):
+    with open(os.environ["FAKE_LOG"], "a") as file:
+        file.write(line + "\n")
+
+
+def redis_glob(pattern):
+    regex, index = "", 0
+    while index < len(pattern):
+        char = pattern[index]
+        if char == "\\" and index + 1 < len(pattern):
+            regex += re.escape(pattern[index + 1])
+            index += 2
+            continue
+        regex += ".*" if char == "*" else "." if char == "?" else re.escape(char)
+        index += 1
+    return re.compile(regex + "$")
+
+
+class FakeRedis:
+    def __init__(self):
+        self.keys = [key for key in os.environ["FAKE_KEYS"].split(",") if key]
+
+    async def scan_iter(self, match, count):
+        log("match=" + match)
+        for key in [key for key in self.keys if redis_glob(match).match(key)]:
+            yield key
+
+    async def unlink(self, key):
+        log("unlink=" + key)
+        self.keys.remove(key)
+        return 1
+
+    async def aclose(self):
+        log("closed")
+
+
+def build_broker_redis_connection(settings):
+    log("connect namespace=" + settings.namespace)
+    return FakeRedis()
+`,
+}
+
+// TestMessageBusKeysScript runs messageBusKeysScript with python3 against
+// stand-ins for Infrahub's settings and Redis client. It checks that only the
+// keys under the namespace are deleted, also when the namespace holds a glob
+// character, that the client is closed, that nothing is deleted when the
+// settings select another driver, and that a failure is one line on stderr
+// with a non-zero exit.
+func TestMessageBusKeysScript(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 is not installed")
+	}
+	modules := t.TempDir()
+	for name, content := range fakeInfrahubModules {
+		path := filepath.Join(modules, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keys := "inf*ra:events,inf*ra:rpcs:dead,inf*ra:callback:worker-1,infXra:events,inf*ra-other,cache:key"
+
+	run := func(t *testing.T, env ...string) (string, string, string, error) {
+		t.Helper()
+		logFile := filepath.Join(t.TempDir(), "log")
+		cmd := exec.Command(python, "-B", "-c", messageBusKeysScript)
+		cmd.Dir = t.TempDir()
+		cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "PYTHONPATH=" + modules, "FAKE_LOG=" + logFile, "FAKE_KEYS=" + keys}, env...)
+		var stdout, stderr strings.Builder
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		runErr := cmd.Run()
+		logged, err := os.ReadFile(logFile)
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		return stdout.String(), stderr.String(), string(logged), runErr
+	}
+
+	t.Run("the keys under the namespace are deleted", func(t *testing.T) {
+		stdout, stderr, logged, err := run(t, "FAKE_BROKER_DRIVER=redis", "FAKE_BROKER_NAMESPACE=inf*ra")
+		if err != nil {
+			t.Fatalf("the script failed: %v: %s", err, stderr)
+		}
+		lines := nonEmptyLines(stdout)
+		if want := `{"driver": "redis", "namespace": "inf*ra", "deleted": 3}`; lines[len(lines)-1] != want {
+			t.Errorf("last line = %q, want %q", lines[len(lines)-1], want)
+		}
+		want := "connect namespace=inf*ra\nmatch=inf\\*ra:*\nunlink=inf*ra:events\nunlink=inf*ra:rpcs:dead\nunlink=inf*ra:callback:worker-1\nclosed\n"
+		if logged != want {
+			t.Errorf("Redis calls =\n%s\nwant\n%s", logged, want)
+		}
+	})
+
+	t.Run("settings that select another driver delete nothing", func(t *testing.T) {
+		stdout, stderr, logged, err := run(t, "FAKE_BROKER_DRIVER=rabbitmq", "FAKE_BROKER_NAMESPACE=infrahub")
+		if err != nil {
+			t.Fatalf("the script failed: %v: %s", err, stderr)
+		}
+		lines := nonEmptyLines(stdout)
+		if want := `{"driver": "rabbitmq", "namespace": "infrahub", "deleted": null}`; lines[len(lines)-1] != want {
+			t.Errorf("last line = %q, want %q", lines[len(lines)-1], want)
+		}
+		if logged != "" {
+			t.Errorf("Redis calls = %q, want none", logged)
+		}
+	})
+
+	t.Run("a failure is one line on stderr", func(t *testing.T) {
+		_, stderr, _, err := run(t, "FAKE_SETTINGS_ERROR=broker settings are not valid")
+		if err == nil {
+			t.Fatal("the script succeeded, want a non-zero exit")
+		}
+		if strings.TrimSpace(stderr) != "ValueError: broker settings are not valid" {
+			t.Errorf("stderr = %q, want the exception on one line", stderr)
+		}
+	})
 }
 
 // TestDeleteCacheKeys_SendsTheCommandsToTheMaster checks that the keys of
