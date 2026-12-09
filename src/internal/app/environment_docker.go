@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -509,14 +510,25 @@ var _ serviceInventory = (*DockerBackend)(nil)
 // them, so a caller asks this before it names a service the project may not
 // have, such as message-queue on a stack whose message bus runs on Redis.
 //
-// The project's containers are listed without a service filter, so the answer
-// does not depend on how Compose treats a filter that names no container.
+// `docker compose ps -a --services` names the services that have a container,
+// one per line, without a service filter, so the answer does not depend on how
+// Compose treats a filter that names no container. The call is bounded by
+// runCommandContext, which also stops waiting for the output pipe of a killed
+// command, so a Compose call that hangs ends as an error. The output is
+// matched line by line, so a warning Compose prints with it is not taken for
+// a service.
 func (d *DockerBackend) HasService(service string) (bool, error) {
-	containers, err := d.composePSContainers(true)
+	return d.hasServiceWithin(collectExecTimeout, service)
+}
+
+// hasServiceWithin is HasService under an explicit bound, so a Compose call
+// that hangs can be tested without waiting out the real bound.
+func (d *DockerBackend) hasServiceWithin(limit time.Duration, service string) (bool, error) {
+	output, err := d.executor.runCommandContext(context.Background(), limit, "docker", d.composeArgs("ps", "-a", "--services")...)
 	if err != nil {
-		return false, fmt.Errorf("failed to list the containers of project %s: %w", d.project, err)
+		return false, fmt.Errorf("failed to list the services of project %s: %w", d.project, composeLifecycleError(output, err))
 	}
-	return len(replicasFromComposePS(service, containers)) > 0, nil
+	return slices.Contains(nonEmptyLines(output), service), nil
 }
 
 func (d *DockerBackend) IsRunning(service string) (bool, error) {
