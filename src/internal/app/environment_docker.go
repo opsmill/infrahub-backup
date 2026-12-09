@@ -501,6 +501,24 @@ func composeLifecycleError(output string, err error) error {
 	return err
 }
 
+var _ serviceInventory = (*DockerBackend)(nil)
+
+// HasService reports whether the compose project has a container for service,
+// running or stopped. `docker compose start` fails with "no such service" when
+// one of the services it names has no container, and then starts none of
+// them, so a caller asks this before it names a service the project may not
+// have, such as message-queue on a stack whose message bus runs on Redis.
+//
+// The project's containers are listed without a service filter, so the answer
+// does not depend on how Compose treats a filter that names no container.
+func (d *DockerBackend) HasService(service string) (bool, error) {
+	containers, err := d.composePSContainers(true)
+	if err != nil {
+		return false, fmt.Errorf("failed to list the containers of project %s: %w", d.project, err)
+	}
+	return len(replicasFromComposePS(service, containers)) > 0, nil
+}
+
 func (d *DockerBackend) IsRunning(service string) (bool, error) {
 	cmd := d.composeArgs("ps", service)
 	output, err := d.executor.runCommand("docker", cmd...)

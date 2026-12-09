@@ -23,6 +23,46 @@ type resolvedWorkload struct {
 	kind, name string
 }
 
+// errNoWorkloadMatched is returned by findWorkloadResourceWith when every
+// kubectl query succeeded and no workload belongs to the service: the
+// namespace answered, and it does not have the service. A failed query returns
+// a different error, because it says nothing about what the namespace holds
+// (FR-002).
+var errNoWorkloadMatched = errors.New("no workload matched the service")
+
+var _ serviceInventory = (*KubernetesBackend)(nil)
+
+// HasService reports whether the namespace holds a workload for service,
+// whatever its replica count. Start and Stop fail on a service with no
+// workload, so a caller asks this before it names a service the deployment may
+// not have, such as message-queue on a deployment whose message bus runs on
+// Redis.
+func (k *KubernetesBackend) HasService(service string) (bool, error) {
+	return k.hasServiceWith(k.stdoutRunner(), service)
+}
+
+// hasServiceWith is HasService against the supplied runner, following the
+// package's injection idiom. Only an answered query that matched no workload
+// is an absence; a kubectl failure is returned as an error.
+func (k *KubernetesBackend) hasServiceWith(run podRunner, service string) (bool, error) {
+	if _, ok := k.workloads[service]; ok {
+		return true, nil
+	}
+
+	kind, name, err := k.findWorkloadResourceWith(run, service)
+	if errors.Is(err, errNoWorkloadMatched) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	// Remembered as findWorkloadResource remembers it, so the stop and start
+	// that follow do not resolve the workload again.
+	k.workloads[service] = resolvedWorkload{kind: kind, name: name}
+
+	return true, nil
+}
+
 // findWorkloadResource locates a workload (deployment or statefulset) for a
 // service, remembering the answer for the run (see KubernetesBackend.workloads).
 func (k *KubernetesBackend) findWorkloadResource(service string) (string, string, error) {
@@ -140,7 +180,7 @@ func (k *KubernetesBackend) findWorkloadResourceWith(run podRunner, service stri
 		return "", "", fmt.Errorf("failed to resolve a workload for %s in namespace %s: %w", service, k.namespace, errors.Join(queryErrs...))
 	}
 
-	return "", "", fmt.Errorf("no workloads found for %s in namespace %s", service, k.namespace)
+	return "", "", fmt.Errorf("no workloads found for %s in namespace %s: %w", service, k.namespace, errNoWorkloadMatched)
 }
 
 // namespaceReleasePrefixes reads the release prefixes every listed kind
