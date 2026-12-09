@@ -589,3 +589,94 @@ func TestARestoreWillNotWriteToADatabaseItCannotConfirmIsQuiesced(t *testing.T) 
 		assertRefusedAfterStopping(t, backend, iops.restoreSingleSnapshot(kctx, repo, "", false, false, false))
 	})
 }
+
+// noMessageQueueBackend is a restoringBackend for a deployment whose message
+// bus runs on Redis, so it has no message-queue service. It reports
+// message-queue as not running, and it fails any start or stop that names it,
+// as `docker compose start` fails with "no such service".
+type noMessageQueueBackend struct {
+	*restoringBackend
+}
+
+var errNoMessageQueueService = errors.New(`no such service: "message-queue": not found`)
+
+func (b *noMessageQueueBackend) HasService(service string) (bool, error) {
+	return service != "message-queue", nil
+}
+
+func (b *noMessageQueueBackend) IsRunning(service string) (bool, error) {
+	if service == "message-queue" {
+		return false, nil
+	}
+
+	return b.restoringBackend.IsRunning(service)
+}
+
+func (b *noMessageQueueBackend) Start(services ...string) error {
+	if slices.Contains(services, "message-queue") {
+		return errNoMessageQueueService
+	}
+
+	return b.restoringBackend.Start(services...)
+}
+
+func (b *noMessageQueueBackend) Stop(services ...string) error {
+	if slices.Contains(services, "message-queue") {
+		return errNoMessageQueueService
+	}
+
+	return b.restoringBackend.Stop(services...)
+}
+
+// TestARestoreOfADeploymentWithoutMessageQueueGetsPastTheRestart drives
+// restores against a deployment that has no message-queue service. Before,
+// every restore path failed at the restart of the cache and the message queue,
+// after the deployment was stopped and the task manager database restored.
+func TestARestoreOfADeploymentWithoutMessageQueueGetsPastTheRestart(t *testing.T) {
+	assertMessageQueueLeftAlone := func(t *testing.T, backend *noMessageQueueBackend) {
+		t.Helper()
+
+		if slices.Contains(backend.stopped, "message-queue") || slices.Contains(backend.started, "message-queue") {
+			t.Errorf("stopped = %v, started = %v, want message-queue never stopped or started", backend.stopped, backend.started)
+		}
+		if !slices.Contains(backend.started, "cache") {
+			t.Errorf("started = %v, want the cache restarted", backend.started)
+		}
+	}
+
+	// The Neo4j restore is the step after the restart. It is made to fail at
+	// its first command, so the run is known to have got past the restart
+	// without driving a whole Neo4j load through the fake.
+	t.Run("restore", func(t *testing.T) {
+		backend := &noMessageQueueBackend{restoringBackend: newRestoringBackend()}
+		iops := newRestoringOps(t, backend.restoringBackend)
+		iops.backend = backend
+		archive := writeRestoreArchive(t, iops)
+		backend.execErr["database/rm"] = errors.New("device or resource busy")
+
+		err := iops.RestoreBackup(archive, false, false, 0, "", false, false)
+		if err == nil || !strings.Contains(err.Error(), "temporary Neo4j restore directory") {
+			t.Fatalf("RestoreBackup() = %v, want the run to reach the Neo4j restore that follows the restart", err)
+		}
+
+		assertMessageQueueLeftAlone(t, backend)
+		assertReturnedToScale(t, backend.restoringBackend)
+	})
+
+	t.Run("plakar backup group", func(t *testing.T) {
+		backend := &noMessageQueueBackend{restoringBackend: newRestoringBackend()}
+		iops := newRestoringOps(t, backend.restoringBackend)
+		iops.backend = backend
+
+		if err := iops.restoreBackupGroup(nil, nil, emptyBackupGroup(), false, false, false); err != nil {
+			t.Fatalf("restoreBackupGroup() = %v, want nil: the deployment has every service a restore needs", err)
+		}
+
+		assertMessageQueueLeftAlone(t, backend)
+		for _, service := range backend.stopped {
+			if running, err := backend.IsRunning(service); err != nil || !running {
+				t.Errorf("IsRunning(%q) = %t, %v, want every service the restore stopped running again", service, running, err)
+			}
+		}
+	})
+}

@@ -191,3 +191,50 @@ func TestDockerReplicaLogs_PreviousIsUnavailable(t *testing.T) {
 		t.Errorf("error = %q, want it to mention previous logs are unavailable on docker", err)
 	}
 }
+
+// TestDockerBackendHasService checks the inventory a restore reads before it
+// starts message-queue. A stack whose message bus runs on Redis has no
+// message-queue container, and `docker compose start cache message-queue`
+// then fails with "no such service" and starts neither.
+func TestDockerBackendHasService(t *testing.T) {
+	// One line per container, as `docker compose ps --format json` prints
+	// them, with the cache stopped: a stopped service is still one the
+	// project has.
+	const listing = `{"Name":"infrahub-cache-1","Service":"cache","State":"exited","Labels":"com.docker.compose.oneoff=False"}
+{"Name":"infrahub-infrahub-server-1","Service":"infrahub-server","State":"running","Labels":"com.docker.compose.oneoff=False"}
+{"Name":"infrahub-message-queue-run-1","Service":"message-queue","State":"exited","Labels":"com.docker.compose.oneoff=True"}`
+
+	t.Run("services with and without a container", func(t *testing.T) {
+		dir := installFakeCommand(t, "docker", "cat <<'JSON'\n"+listing+"\nJSON\n")
+		d := NewDockerBackend(&Configuration{}, NewCommandExecutor())
+		d.project = "infrahub"
+
+		for service, want := range map[string]bool{"cache": true, "infrahub-server": true, "message-queue": false} {
+			got, err := d.HasService(service)
+			if err != nil {
+				t.Fatalf("HasService(%q) = %v, want no error", service, err)
+			}
+			if got != want {
+				t.Errorf("HasService(%q) = %t, want %t", service, got, want)
+			}
+		}
+
+		// No service filter: the answer must not depend on how Compose treats
+		// a filter that names no container.
+		for _, call := range nonEmptyLines(readCalls(t, dir)) {
+			if call != "compose -p infrahub ps --format json -a" {
+				t.Errorf("docker %s, want the project's containers listed without a service filter", call)
+			}
+		}
+	})
+
+	t.Run("a failed listing is an error, not an absent service", func(t *testing.T) {
+		installFakeCommand(t, "docker", "echo 'Cannot connect to the Docker daemon' >&2\nexit 1\n")
+		d := NewDockerBackend(&Configuration{}, NewCommandExecutor())
+		d.project = "infrahub"
+
+		if got, err := d.HasService("message-queue"); err == nil {
+			t.Fatalf("HasService() = %t, nil, want the failure reported", got)
+		}
+	})
+}
