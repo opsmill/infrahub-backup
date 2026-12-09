@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseComposePSContainers(t *testing.T) {
@@ -197,15 +198,10 @@ func TestDockerReplicaLogs_PreviousIsUnavailable(t *testing.T) {
 // message-queue container, and `docker compose start cache message-queue`
 // then fails with "no such service" and starts neither.
 func TestDockerBackendHasService(t *testing.T) {
-	// One line per container, as `docker compose ps --format json` prints
-	// them, with the cache stopped: a stopped service is still one the
-	// project has.
-	const listing = `{"Name":"infrahub-cache-1","Service":"cache","State":"exited","Labels":"com.docker.compose.oneoff=False"}
-{"Name":"infrahub-infrahub-server-1","Service":"infrahub-server","State":"running","Labels":"com.docker.compose.oneoff=False"}
-{"Name":"infrahub-message-queue-run-1","Service":"message-queue","State":"exited","Labels":"com.docker.compose.oneoff=True"}`
-
 	t.Run("services with and without a container", func(t *testing.T) {
-		dir := installFakeCommand(t, "docker", "cat <<'JSON'\n"+listing+"\nJSON\n")
+		// What `docker compose ps -a --services` prints, after a warning
+		// Compose writes on stderr: a stopped service is still listed.
+		dir := installFakeCommand(t, "docker", "echo 'WARN[0000] The \"INFRAHUB_LICENSE_KEY\" variable is not set.' >&2\nprintf 'cache\\ninfrahub-server\\n'\n")
 		d := NewDockerBackend(&Configuration{}, NewCommandExecutor())
 		d.project = "infrahub"
 
@@ -222,8 +218,8 @@ func TestDockerBackendHasService(t *testing.T) {
 		// No service filter: the answer must not depend on how Compose treats
 		// a filter that names no container.
 		for _, call := range nonEmptyLines(readCalls(t, dir)) {
-			if call != "compose -p infrahub ps --format json -a" {
-				t.Errorf("docker %s, want the project's containers listed without a service filter", call)
+			if call != "compose -p infrahub ps -a --services" {
+				t.Errorf("docker %s, want the project's services listed without a service filter", call)
 			}
 		}
 	})
@@ -233,8 +229,32 @@ func TestDockerBackendHasService(t *testing.T) {
 		d := NewDockerBackend(&Configuration{}, NewCommandExecutor())
 		d.project = "infrahub"
 
-		if got, err := d.HasService("message-queue"); err == nil {
+		got, err := d.HasService("message-queue")
+		if err == nil {
 			t.Fatalf("HasService() = %t, nil, want the failure reported", got)
+		}
+		if !strings.Contains(err.Error(), "Cannot connect to the Docker daemon") {
+			t.Errorf("err = %v, want it to carry what docker printed", err)
+		}
+	})
+
+	// The restore falls back to restarting message-queue when the inventory
+	// cannot be read, so a Compose call that hangs has to end as an error.
+	t.Run("a hung listing ends within its bound", func(t *testing.T) {
+		// Not `exec sleep`: the sleep is a child that keeps the output pipe
+		// open after the killed shell, as the compose plugin does under the
+		// docker CLI.
+		installFakeCommand(t, "docker", "sleep 30\n")
+		d := NewDockerBackend(&Configuration{}, NewCommandExecutor())
+		d.project = "infrahub"
+
+		began := time.Now()
+		_, err := d.hasServiceWithin(300*time.Millisecond, "message-queue")
+		if elapsed := time.Since(began); elapsed > 10*time.Second {
+			t.Fatalf("hasServiceWithin returned after %s, want it bounded", elapsed)
+		}
+		if err == nil || !strings.Contains(err.Error(), "timed out after") {
+			t.Errorf("err = %v, want a timeout", err)
 		}
 	})
 }

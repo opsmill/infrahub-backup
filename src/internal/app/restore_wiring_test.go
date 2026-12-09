@@ -593,9 +593,14 @@ func TestARestoreWillNotWriteToADatabaseItCannotConfirmIsQuiesced(t *testing.T) 
 // noMessageQueueBackend is a restoringBackend for a deployment whose message
 // bus runs on Redis, so it has no message-queue service. It reports
 // message-queue as not running, and it fails any start or stop that names it,
-// as `docker compose start` fails with "no such service".
+// as `docker compose start` fails with "no such service". Such a call is
+// recorded in messageQueueCalls before it fails, because the restore logs a
+// failed stop and carries on, so the failure alone would not show that the
+// call was made.
 type noMessageQueueBackend struct {
 	*restoringBackend
+
+	messageQueueCalls []string
 }
 
 var errNoMessageQueueService = errors.New(`no such service: "message-queue": not found`)
@@ -614,6 +619,7 @@ func (b *noMessageQueueBackend) IsRunning(service string) (bool, error) {
 
 func (b *noMessageQueueBackend) Start(services ...string) error {
 	if slices.Contains(services, "message-queue") {
+		b.messageQueueCalls = append(b.messageQueueCalls, "start "+strings.Join(services, " "))
 		return errNoMessageQueueService
 	}
 
@@ -622,6 +628,7 @@ func (b *noMessageQueueBackend) Start(services ...string) error {
 
 func (b *noMessageQueueBackend) Stop(services ...string) error {
 	if slices.Contains(services, "message-queue") {
+		b.messageQueueCalls = append(b.messageQueueCalls, "stop "+strings.Join(services, " "))
 		return errNoMessageQueueService
 	}
 
@@ -636,8 +643,8 @@ func TestARestoreOfADeploymentWithoutMessageQueueGetsPastTheRestart(t *testing.T
 	assertMessageQueueLeftAlone := func(t *testing.T, backend *noMessageQueueBackend) {
 		t.Helper()
 
-		if slices.Contains(backend.stopped, "message-queue") || slices.Contains(backend.started, "message-queue") {
-			t.Errorf("stopped = %v, started = %v, want message-queue never stopped or started", backend.stopped, backend.started)
+		if len(backend.messageQueueCalls) > 0 {
+			t.Errorf("calls naming message-queue = %v, want none: the deployment does not have it", backend.messageQueueCalls)
 		}
 		if !slices.Contains(backend.started, "cache") {
 			t.Errorf("started = %v, want the cache restarted", backend.started)
