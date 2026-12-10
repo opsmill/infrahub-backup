@@ -501,6 +501,51 @@ func composeLifecycleError(output string, err error) error {
 	return err
 }
 
+var _ serviceInventory = (*DockerBackend)(nil)
+
+// HasService reports whether the compose project has a container for service,
+// running or stopped. `docker compose start` fails with "no such service" when
+// one of the services it names has no container, and then starts none of
+// them, so a caller asks this before it names a service the project may not
+// have, such as message-queue on a stack whose message bus runs on Redis.
+//
+// The project's containers are listed with `docker compose ps -a --format
+// json` and no service filter, so the answer does not depend on how Compose
+// treats a filter that names no container. A container that `docker compose
+// run` created is not counted: Compose lists it under its service, but
+// `docker compose start` does not start it and still fails with "no such
+// service" (checked with Docker Compose 5.4.0), and parseComposePSContainers
+// drops it. `docker compose ps --services` cannot be used instead, because it
+// names the service of such a container too.
+//
+// The call is bounded by runCommandContext, which also stops waiting for the
+// output pipe of a killed command, so a Compose call that hangs ends as an
+// error. That runner merges stderr into the output, so only the lines that
+// hold JSON are parsed and a warning Compose prints is skipped.
+func (d *DockerBackend) HasService(service string) (bool, error) {
+	return d.hasServiceWithin(collectExecTimeout, service)
+}
+
+// hasServiceWithin is HasService under an explicit bound, so a Compose call
+// that hangs can be tested without waiting out the real bound.
+func (d *DockerBackend) hasServiceWithin(limit time.Duration, service string) (bool, error) {
+	output, err := d.executor.runCommandContext(context.Background(), limit, "docker", d.composeArgs("ps", "-a", "--format", "json")...)
+	if err != nil {
+		return false, fmt.Errorf("failed to list the containers of project %s: %w", d.project, composeLifecycleError(output, err))
+	}
+	jsonLines := []string{}
+	for _, line := range nonEmptyLines(output) {
+		if strings.HasPrefix(line, "{") || strings.HasPrefix(line, "[") {
+			jsonLines = append(jsonLines, line)
+		}
+	}
+	containers, err := parseComposePSContainers(strings.Join(jsonLines, "\n"))
+	if err != nil {
+		return false, fmt.Errorf("failed to read the containers of project %s: %w", d.project, err)
+	}
+	return len(replicasFromComposePS(service, containers)) > 0, nil
+}
+
 func (d *DockerBackend) IsRunning(service string) (bool, error) {
 	cmd := d.composeArgs("ps", service)
 	output, err := d.executor.runCommand("docker", cmd...)

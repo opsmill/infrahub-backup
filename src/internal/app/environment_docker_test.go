@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseComposePSContainers(t *testing.T) {
@@ -190,4 +191,86 @@ func TestDockerReplicaLogs_PreviousIsUnavailable(t *testing.T) {
 	if !strings.Contains(err.Error(), "not available on docker") {
 		t.Errorf("error = %q, want it to mention previous logs are unavailable on docker", err)
 	}
+}
+
+// TestDockerBackendHasService checks the inventory a restore reads before it
+// starts message-queue. A stack whose message bus runs on Redis has no
+// message-queue container, and `docker compose start cache message-queue`
+// then fails with "no such service" and starts neither.
+func TestDockerBackendHasService(t *testing.T) {
+	t.Run("services with and without a container", func(t *testing.T) {
+		// The fake answers as Docker Compose 5.4.0 does for a project with a
+		// stopped cache, a running server and a stopped container that
+		// `docker compose run message-queue` left behind. `ps --services`
+		// names message-queue for that container, yet `docker compose start
+		// message-queue` fails with "no such service". The JSON listing
+		// follows a warning Compose writes on stderr.
+		dir := installFakeCommand(t, "docker", `case "$*" in
+*--services*)
+	printf 'cache\ninfrahub-server\nmessage-queue\n' ;;
+*)
+	echo 'WARN[0000] The "INFRAHUB_LICENSE_KEY" variable is not set. Defaulting to a blank string.' >&2
+	cat <<'JSON'
+{"Name":"infrahub-cache-1","Service":"cache","State":"exited","Labels":"com.docker.compose.oneoff=False,com.docker.compose.project=infrahub"}
+{"Name":"infrahub-infrahub-server-1","Service":"infrahub-server","State":"running","Labels":"com.docker.compose.oneoff=False,com.docker.compose.project=infrahub"}
+{"Name":"infrahub-message-queue-run-551e881990ca","Service":"message-queue","State":"exited","Labels":"com.docker.compose.oneoff=True,com.docker.compose.project=infrahub"}
+JSON
+	;;
+esac
+`)
+		d := NewDockerBackend(&Configuration{}, NewCommandExecutor())
+		d.project = "infrahub"
+
+		for service, want := range map[string]bool{"cache": true, "infrahub-server": true, "message-queue": false} {
+			got, err := d.HasService(service)
+			if err != nil {
+				t.Fatalf("HasService(%q) = %v, want no error", service, err)
+			}
+			if got != want {
+				t.Errorf("HasService(%q) = %t, want %t", service, got, want)
+			}
+		}
+
+		// No service filter: the answer must not depend on how Compose treats
+		// a filter that names no container.
+		for _, call := range nonEmptyLines(readCalls(t, dir)) {
+			if call != "compose -p infrahub ps -a --format json" {
+				t.Errorf("docker %s, want the project's containers listed without a service filter", call)
+			}
+		}
+	})
+
+	t.Run("a failed listing is an error, not an absent service", func(t *testing.T) {
+		installFakeCommand(t, "docker", "echo 'Cannot connect to the Docker daemon' >&2\nexit 1\n")
+		d := NewDockerBackend(&Configuration{}, NewCommandExecutor())
+		d.project = "infrahub"
+
+		got, err := d.HasService("message-queue")
+		if err == nil {
+			t.Fatalf("HasService() = %t, nil, want the failure reported", got)
+		}
+		if !strings.Contains(err.Error(), "Cannot connect to the Docker daemon") {
+			t.Errorf("err = %v, want it to carry what docker printed", err)
+		}
+	})
+
+	// The restore falls back to restarting message-queue when the inventory
+	// cannot be read, so a Compose call that hangs has to end as an error.
+	t.Run("a hung listing ends within its bound", func(t *testing.T) {
+		// Not `exec sleep`: the sleep is a child that keeps the output pipe
+		// open after the killed shell, as the compose plugin does under the
+		// docker CLI.
+		installFakeCommand(t, "docker", "sleep 30\n")
+		d := NewDockerBackend(&Configuration{}, NewCommandExecutor())
+		d.project = "infrahub"
+
+		began := time.Now()
+		_, err := d.hasServiceWithin(300*time.Millisecond, "message-queue")
+		if elapsed := time.Since(began); elapsed > 10*time.Second {
+			t.Fatalf("hasServiceWithin returned after %s, want it bounded", elapsed)
+		}
+		if err == nil || !strings.Contains(err.Error(), "timed out after") {
+			t.Errorf("err = %v, want a timeout", err)
+		}
+	})
 }

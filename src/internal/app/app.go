@@ -657,6 +657,34 @@ func (iops *InfrahubOps) IsServiceRunning(service string) (bool, error) {
 	return backend.IsRunning(service)
 }
 
+// serviceInventory is a backend that can say whether the deployment has a
+// service at all, which is not the question IsRunning answers: a stopped
+// service is still there to start, and a service the deployment does not have
+// cannot be started. Infrahub has a message-queue service only when it uses the
+// RabbitMQ message bus, so a restore asks this before it starts message-queue.
+//
+// It is an optional capability, like serviceLocator and replicaRecorder, so a
+// test double does not have to answer it. A backend that does not implement it
+// is taken to have every service, which is how every deployment was treated
+// before.
+type serviceInventory interface {
+	HasService(service string) (bool, error)
+}
+
+// hasService reports whether the deployment has service. An error means the
+// deployment could not answer, not that the service is absent.
+func (iops *InfrahubOps) hasService(service string) (bool, error) {
+	backend, err := iops.ensureBackend()
+	if err != nil {
+		return false, err
+	}
+	inventory, ok := backend.(serviceInventory)
+	if !ok {
+		return true, nil
+	}
+	return inventory.HasService(service)
+}
+
 // GetAllPods returns all pod names for a service (Kubernetes only, returns nil for Docker)
 func (iops *InfrahubOps) GetAllPods(service string) ([]string, error) {
 	backend, err := iops.ensureBackend()
@@ -729,13 +757,41 @@ func (iops *InfrahubOps) getInfrahubVersion() string {
 	return strings.TrimSpace(output)
 }
 
+// restartDependencies restarts the cache, the message queue and the task
+// manager during a restore, after the task manager database step.
+//
+// The message-queue service runs RabbitMQ, which Infrahub uses only with the
+// RabbitMQ message bus driver. A deployment whose message bus runs on Redis
+// has no message-queue service, and naming one fails the restart on both
+// backends: `docker compose start` refuses the whole command with "no such
+// service" and starts none of the services it names, and the Kubernetes
+// backend finds no workload to scale. So message-queue is restarted only when
+// the deployment has it. When the deployment cannot say whether it has it,
+// message-queue is restarted as before, and a failure to start it fails the
+// restore as before.
 func (iops *InfrahubOps) restartDependencies() error {
-	logrus.Info("Restarting cache and message-queue")
-	if err := iops.StopServices("cache", "message-queue"); err != nil {
-		logrus.Debugf("Failed to stop cache/message-queue: %v", err)
+	services := []string{"cache"}
+	switch present, err := iops.hasService("message-queue"); {
+	case err != nil:
+		logrus.Warnf("Could not determine whether the deployment has a message-queue service, so the restore restarts it: %v", err)
+		services = append(services, "message-queue")
+	case present:
+		services = append(services, "message-queue")
+	default:
+		logrus.Info("The deployment has no message-queue service, which Infrahub uses only with the RabbitMQ message bus; restarting the cache without it")
 	}
-	if err := iops.StartServices("cache", "message-queue"); err != nil {
-		return fmt.Errorf("failed to restart cache and message-queue: %w", err)
+
+	names := strings.Join(services, " and ")
+	logrus.Infof("Restarting %s", names)
+	// One stop per service, so that a stop that fails for one service does
+	// not decide whether the other one is stopped.
+	for _, service := range services {
+		if err := iops.StopServices(service); err != nil {
+			logrus.Debugf("Failed to stop %s: %v", service, err)
+		}
+	}
+	if err := iops.StartServices(services...); err != nil {
+		return fmt.Errorf("failed to restart %s: %w", names, err)
 	}
 
 	logrus.Info("Restarting task manager...")

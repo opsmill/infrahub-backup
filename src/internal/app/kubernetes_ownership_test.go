@@ -737,6 +737,9 @@ func TestFindWorkloadResourceWith(t *testing.T) {
 		if !strings.Contains(err.Error(), "no workloads found for cache") {
 			t.Errorf("err = %v, want the answered-but-unmatched failure", err)
 		}
+		if !errors.Is(err, errNoWorkloadMatched) {
+			t.Errorf("err = %v, want errNoWorkloadMatched, which is how a caller tells an absent service from a failed query", err)
+		}
 	})
 
 	t.Run("the deployment's own workload is still resolved by name", func(t *testing.T) {
@@ -780,6 +783,65 @@ func TestFindWorkloadResourceWith(t *testing.T) {
 		}
 		if strings.Contains(err.Error(), "no workloads found") {
 			t.Errorf("a kubectl failure was reported as an empty namespace: %v", err)
+		}
+		if errors.Is(err, errNoWorkloadMatched) {
+			t.Errorf("a kubectl failure carries errNoWorkloadMatched, so a caller would read it as an absent service: %v", err)
+		}
+	})
+}
+
+// TestKubernetesHasServiceWith is the inventory a restore reads before it
+// starts message-queue. A deployment whose message bus runs on Redis has no
+// message-queue workload, and Start then failed the restore with "failed to
+// resolve workload". The answer comes from the same resolver Start and Stop
+// scale through, so a workload this deployment does not own is not counted.
+func TestKubernetesHasServiceWith(t *testing.T) {
+	// Label selector queries answer and match nothing; the JSON listing decides.
+	listingRunner := func(listing string) podRunner {
+		return func(name string, args ...string) (string, error) {
+			if isServiceSelectorQuery(args) {
+				return "", nil
+			}
+
+			return listing, nil
+		}
+	}
+	listing := workloadListing(t, map[string]map[string]string{
+		"infrahub-server": infrahubServerLabels,
+		"infrahub-cache":  nil,
+		// Another product's RabbitMQ in the same namespace is not this
+		// deployment's message-queue.
+		"rabbitmq-message-queue": {"app.kubernetes.io/name": "rabbitmq"},
+	})
+
+	t.Run("a service with a workload is present and remembered", func(t *testing.T) {
+		k := newTestKubernetesBackend()
+		present, err := k.hasServiceWith(listingRunner(listing), "cache")
+		if err != nil || !present {
+			t.Fatalf("hasServiceWith(cache) = %t, %v, want true", present, err)
+		}
+		if workload := k.workloads["cache"]; workload.name != "infrahub-cache" {
+			t.Errorf("remembered workload = %+v, want infrahub-cache, so the start that follows does not resolve it again", workload)
+		}
+	})
+
+	t.Run("a service with no workload is absent", func(t *testing.T) {
+		present, err := newTestKubernetesBackend().hasServiceWith(listingRunner(listing), "message-queue")
+		if err != nil {
+			t.Fatalf("hasServiceWith(message-queue) = %v, want no error: the namespace answered every query", err)
+		}
+		if present {
+			t.Error("hasServiceWith(message-queue) = true, want false: no workload in the namespace is this deployment's message-queue")
+		}
+	})
+
+	t.Run("a kubectl failure is an error, not an absent service", func(t *testing.T) {
+		run := func(name string, args ...string) (string, error) {
+			return "", fmt.Errorf(`deployments.apps is forbidden: User "system:serviceaccount:infrahub:backup" cannot list resource "deployments"`)
+		}
+		present, err := newTestKubernetesBackend().hasServiceWith(run, "message-queue")
+		if err == nil {
+			t.Fatalf("hasServiceWith() = %t, nil, want the failure reported rather than read as an absent service", present)
 		}
 	})
 }
