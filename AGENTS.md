@@ -273,7 +273,10 @@ All tools assume Infrahub is deployed using Docker Compose with these service na
   when Infrahub uses the RabbitMQ message bus driver (the default); a deployment whose message bus
   runs on Redis has none. Ask the backend's `HasService` (`serviceInventory`) before naming it in a
   start or stop: `docker compose start` refuses the whole command for a service with no container,
-  and the Kubernetes backend finds no workload to scale
+  and the Kubernetes backend finds no workload to scale. A restore reads the driver from
+  `INFRAHUB_BROKER_DRIVER` in `infrahub-server` (then `task-worker`); with the Redis driver it
+  deletes the message bus keys through Infrahub's own settings (`deleteMessageBusKeys`, a Python
+  script run in that service) instead of running `rabbitmqctl`
 
 ## Error Handling
 

@@ -203,7 +203,7 @@ INFO[0070] All services started
 INFO[0070] Restore completed successfully
 ```
 
-A deployment has a `message-queue` service only when Infrahub uses the RabbitMQ message bus driver, which is the default. On a deployment without it, the restore restarts the cache without `message-queue` and logs `The deployment has no message-queue service`.
+A deployment has a `message-queue` service only when Infrahub uses the RabbitMQ message bus driver, which is the default. On a deployment without it, the restore restarts the cache without `message-queue` and logs `The deployment has no message-queue service`. When Infrahub uses the Redis message bus driver, the restore deletes the message bus keys instead of the RabbitMQ queues and logs `Infrahub uses the Redis message bus driver`. See [Cache and message bus data the restore deletes](./restore.mdx#cache-and-message-bus-data-the-restore-deletes).
 
 ## Step 6: Verify restored instance
 
