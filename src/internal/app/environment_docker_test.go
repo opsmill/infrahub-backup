@@ -199,9 +199,25 @@ func TestDockerReplicaLogs_PreviousIsUnavailable(t *testing.T) {
 // then fails with "no such service" and starts neither.
 func TestDockerBackendHasService(t *testing.T) {
 	t.Run("services with and without a container", func(t *testing.T) {
-		// What `docker compose ps -a --services` prints, after a warning
-		// Compose writes on stderr: a stopped service is still listed.
-		dir := installFakeCommand(t, "docker", "echo 'WARN[0000] The \"INFRAHUB_LICENSE_KEY\" variable is not set.' >&2\nprintf 'cache\\ninfrahub-server\\n'\n")
+		// The fake answers as Docker Compose 5.4.0 does for a project with a
+		// stopped cache, a running server and a stopped container that
+		// `docker compose run message-queue` left behind. `ps --services`
+		// names message-queue for that container, yet `docker compose start
+		// message-queue` fails with "no such service". The JSON listing
+		// follows a warning Compose writes on stderr.
+		dir := installFakeCommand(t, "docker", `case "$*" in
+*--services*)
+	printf 'cache\ninfrahub-server\nmessage-queue\n' ;;
+*)
+	echo 'WARN[0000] The "INFRAHUB_LICENSE_KEY" variable is not set. Defaulting to a blank string.' >&2
+	cat <<'JSON'
+{"Name":"infrahub-cache-1","Service":"cache","State":"exited","Labels":"com.docker.compose.oneoff=False,com.docker.compose.project=infrahub"}
+{"Name":"infrahub-infrahub-server-1","Service":"infrahub-server","State":"running","Labels":"com.docker.compose.oneoff=False,com.docker.compose.project=infrahub"}
+{"Name":"infrahub-message-queue-run-551e881990ca","Service":"message-queue","State":"exited","Labels":"com.docker.compose.oneoff=True,com.docker.compose.project=infrahub"}
+JSON
+	;;
+esac
+`)
 		d := NewDockerBackend(&Configuration{}, NewCommandExecutor())
 		d.project = "infrahub"
 
@@ -218,8 +234,8 @@ func TestDockerBackendHasService(t *testing.T) {
 		// No service filter: the answer must not depend on how Compose treats
 		// a filter that names no container.
 		for _, call := range nonEmptyLines(readCalls(t, dir)) {
-			if call != "compose -p infrahub ps -a --services" {
-				t.Errorf("docker %s, want the project's services listed without a service filter", call)
+			if call != "compose -p infrahub ps -a --format json" {
+				t.Errorf("docker %s, want the project's containers listed without a service filter", call)
 			}
 		}
 	})
