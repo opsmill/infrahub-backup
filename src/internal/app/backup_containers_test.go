@@ -341,9 +341,9 @@ for arg; do echo "arg=$arg"; done
 `
 
 // TestRedisCLIScript_PassesThePassword runs redisCLIScript with sh and a fake
-// redis-cli. It checks that the password set the Bitnami way reaches
-// redis-cli, that no password is set without one, and that the arguments
-// reach redis-cli unchanged, with no shell expansion.
+// redis-cli. It checks that the password set the Bitnami way or the Valkey
+// chart way reaches redis-cli, that no password is set without one, and that
+// the arguments reach redis-cli unchanged, with no shell expansion.
 func TestRedisCLIScript_PassesThePassword(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "redis-cli"), []byte(fakeRedisCLIScript), 0o755); err != nil {
@@ -364,6 +364,9 @@ func TestRedisCLIScript_PassesThePassword(t *testing.T) {
 		{name: "no password", env: nil, wantAuth: "auth=unset"},
 		{name: "REDIS_PASSWORD", env: []string{"REDIS_PASSWORD=from-env"}, wantAuth: "auth=from-env"},
 		{name: "REDIS_PASSWORD_FILE", env: []string{"REDIS_PASSWORD_FILE=" + passwordFile, "REDIS_PASSWORD=ignored"}, wantAuth: "auth=from-file"},
+		{name: "VALKEY_PROBE_PASSWORD_INLINE", env: []string{"VALKEY_PROBE_PASSWORD_INLINE=from-valkey-inline"}, wantAuth: "auth=from-valkey-inline"},
+		{name: "VALKEY_PROBE_PASSWORD", env: []string{"VALKEY_PROBE_PASSWORD=from-valkey-secret", "VALKEY_PROBE_PASSWORD_INLINE=ignored"}, wantAuth: "auth=from-valkey-secret"},
+		{name: "empty VALKEY_PROBE_PASSWORD", env: []string{"VALKEY_PROBE_PASSWORD=", "VALKEY_PROBE_PASSWORD_INLINE=from-valkey-inline"}, wantAuth: "auth=from-valkey-inline"},
 	}
 
 	for _, tt := range tests {

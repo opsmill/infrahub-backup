@@ -52,7 +52,7 @@ bundle/
 ├── logs/<service>/           # one file per replica; *.previous.log for restarted k8s containers
 ├── database/                 # Neo4j neo4j.log, debug.log (+ full /logs with --include-queries)
 ├── message-queue/            # RabbitMQ queues/exchanges/bindings/connections/channels/status/environment
-├── cache/                    # Redis info/clients/config(masked)/slowlog/dbsize
+├── cache/                    # Valkey or Redis info/clients/config(masked)/slowlog/dbsize
 ├── task-worker/<replica>/    # Prefect worker state per replica
 ├── task-manager/             # work pools, queues, flow runs (+ pending/running flow & task runs), events, automations
 ├── server/                   # version, pip list, API info/config/schema, env (masked)
