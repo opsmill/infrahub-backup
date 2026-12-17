@@ -76,6 +76,12 @@ def _service_container_names(project: str, service: str) -> list[str]:
     return sorted(names)
 
 
+def _project_services(project: str) -> set[str]:
+    """Compose services that have a container in the project, running or stopped."""
+    output = _compose(project, "ps", "-a", "--format", "json").stdout
+    return {json.loads(line)["Service"] for line in output.splitlines() if line.strip()}
+
+
 def _list_infrahub_compose_projects() -> list[str]:
     """Enumerate Infrahub compose projects the way ListDockerProjects does."""
     output = subprocess.run(["docker", "compose", "ls"], capture_output=True, text=True, check=True).stdout
@@ -187,6 +193,12 @@ class TestDockerCollect(TestInfrahubDockerClient):
             f"telemetry collector = {statuses['telemetry']}, want success or skipped"
         )
         failed.pop("telemetry", None)
+        # A stack whose message bus runs on the cache, as from Infrahub 1.13, has no message-queue
+        # service, so the collectors of that service have nothing to read.
+        if "message-queue" not in _project_services(project):
+            for collector in ("logs/message-queue", "message-queue-status"):
+                assert statuses[collector] == "skipped", f"{collector} = {statuses[collector]}, want skipped"
+                failed.pop(collector)
         assert not failed, f"Collectors did not succeed on a healthy stack: {failed}"
 
         # Layout per contracts/bundle-layout.md — identical to Kubernetes (SC-004)
