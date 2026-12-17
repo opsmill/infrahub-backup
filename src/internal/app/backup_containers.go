@@ -495,12 +495,22 @@ func (iops *InfrahubOps) wipeTransientData() error {
 	return nil
 }
 
-// redisCLIScript runs redis-cli with the arguments that follow it. When the
-// container sets REDIS_PASSWORD_FILE or REDIS_PASSWORD, as the Bitnami Redis
-// image does when authentication is enabled, redis-cli reads that password
-// from REDISCLI_AUTH. The arguments reach redis-cli as positional parameters,
-// never as part of the script.
-const redisCLIScript = `if [ -n "${REDIS_PASSWORD_FILE:-}" ]; then REDISCLI_AUTH=$(cat "$REDIS_PASSWORD_FILE") && export REDISCLI_AUTH; elif [ -n "${REDIS_PASSWORD:-}" ]; then REDISCLI_AUTH=$REDIS_PASSWORD && export REDISCLI_AUTH; fi; exec redis-cli "$@"`
+// redisCLIScript runs redis-cli with the arguments that follow it. redis-cli
+// reads the password of the default user from REDISCLI_AUTH, which the script
+// sets from the first of these variables that the container sets:
+//   - REDIS_PASSWORD_FILE or REDIS_PASSWORD, which the Bitnami Redis image of
+//     the Infrahub Helm charts earlier than 5.0.0 sets when authentication is
+//     enabled;
+//   - VALKEY_PROBE_PASSWORD or VALKEY_PROBE_PASSWORD_INLINE, which the official
+//     Valkey chart (valkey 1.1.1) of the Infrahub Helm charts 5.0.0 sets for its
+//     health probes when auth.enabled is true and auth.aclUsers defines the
+//     default user. The first one comes from auth.usersExistingSecret, which
+//     takes precedence over the inline password of the second one.
+//
+// The valkey/valkey image provides redis-cli as a link to valkey-cli, which
+// also reads REDISCLI_AUTH. The arguments reach redis-cli as positional
+// parameters, never as part of the script.
+const redisCLIScript = `if [ -n "${REDIS_PASSWORD_FILE:-}" ]; then REDISCLI_AUTH=$(cat "$REDIS_PASSWORD_FILE") && export REDISCLI_AUTH; elif [ -n "${REDIS_PASSWORD:-}" ]; then REDISCLI_AUTH=$REDIS_PASSWORD && export REDISCLI_AUTH; elif [ -n "${VALKEY_PROBE_PASSWORD:-}" ]; then REDISCLI_AUTH=$VALKEY_PROBE_PASSWORD && export REDISCLI_AUTH; elif [ -n "${VALKEY_PROBE_PASSWORD_INLINE:-}" ]; then REDISCLI_AUTH=$VALKEY_PROBE_PASSWORD_INLINE && export REDISCLI_AUTH; fi; exec redis-cli "$@"`
 
 // redisDeleteKeysScript deletes every key of the selected Redis database, one
 // SCAN page at a time, and returns how many keys it deleted.
@@ -527,8 +537,8 @@ var redisKeyspaceDBRe = regexp.MustCompile(`^db(\d+):keys=`)
 // place.
 //
 // The keys are deleted by redisDeleteKeysScript rather than FLUSHALL, because
-// the Bitnami Redis chart that the Infrahub Helm chart uses disables FLUSHALL
-// and FLUSHDB by default. redis-cli exits with 0 when Redis answers with an
+// the Bitnami Redis chart of the Infrahub Helm charts earlier than 5.0.0
+// disables FLUSHALL and FLUSHDB by default. redis-cli exits with 0 when Redis answers with an
 // error, such as NOAUTH, so every reply is checked.
 func (iops *InfrahubOps) deleteCacheKeys() error {
 	master, err := iops.redisMasterArgs()
@@ -572,7 +582,7 @@ func (iops *InfrahubOps) deleteCacheKeys() error {
 
 // redisMasterArgs returns the redis-cli arguments that address the Redis
 // master from the cache service. The commands run in one pod or container of
-// the service. When ROLE reports a read-only replica, as with Bitnami Redis
+// the service. When ROLE reports a read-only replica, as with Redis or Valkey
 // and Sentinel, the arguments name the master that ROLE reports, and the
 // replicas apply the master's changes from there.
 func (iops *InfrahubOps) redisMasterArgs() ([]string, error) {

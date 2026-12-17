@@ -274,6 +274,11 @@ All tools assume Infrahub is deployed using Docker Compose with these service na
   runs on Redis has none. Ask the backend's `HasService` (`serviceInventory`) before naming it in a
   start or stop: `docker compose start` refuses the whole command for a service with no container,
   and the Kubernetes backend finds no workload to scale
+- `cache` runs Redis, or Valkey in the Docker Compose file of Infrahub 1.13 and later and in the
+  Infrahub Helm charts 5.0.0 and later. The `valkey/valkey` image provides `redis-cli` as a link to
+  `valkey-cli`, so the tools run `redis-cli` on both. The charts 5.0.0 run Valkey in the Deployment
+  `<release>-cache`, whose pod template carries `infrahub/service=cache`, instead of the StatefulSet
+  `<release>-cache-master` of the Bitnami Redis chart
 
 ## Error Handling
 
