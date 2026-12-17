@@ -306,7 +306,7 @@ func (f *fakeTracesBackend) LocateTempo(ctx context.Context) (string, func(), er
 	return url, func() { f.stopped = true; stop() }, err
 }
 
-func (f *fakeTracesBackend) ExecStdinContext(ctx context.Context, timeout time.Duration, service string, command []string, stdin []byte) (string, string, error) {
+func (f *fakeTracesBackend) ExecStdinContext(ctx context.Context, timeout time.Duration, service string, command []string, opts *ExecOptions, stdin []byte) (string, string, error) {
 	f.execs = append(f.execs, append([]string{service}, command...))
 	if f.stdinFn == nil {
 		return "", "", errors.New("container not running")

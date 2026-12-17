@@ -298,7 +298,7 @@ jobs:
         if: matrix.edition == 'enterprise'
         env:
           INFRAHUB_TESTING_EXTERNAL_DB: database,task-manager-db
-        run: exec tini -s -g -- uv run pytest -v -m k8s tests/e2e/test_k8s_external_both.py
+        run: exec tini -s -g -- uv run pytest -v -m k8s tests/e2e/test_k8s_external_both.py tests/e2e/test_k8s_external_collect.py
 
       - name: Remove the external databases
         if: always() && matrix.edition == 'enterprise'

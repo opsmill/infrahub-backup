@@ -93,7 +93,7 @@ func TestDockerLocateTempo(t *testing.T) {
 func TestDockerExecStdinContext(t *testing.T) {
 	dir := installFakeCommand(t, "docker", "cat > \"$dir/stdin\"\necho out\necho err >&2\n")
 	d := &DockerBackend{executor: NewCommandExecutor(), project: "infrahub"}
-	stdout, stderr, err := d.ExecStdinContext(context.Background(), time.Minute, "infrahub-server", []string{"python", "-c", "x"}, []byte("secret\n"))
+	stdout, stderr, err := d.ExecStdinContext(context.Background(), time.Minute, "infrahub-server", []string{"python", "-c", "x"}, nil, []byte("secret\n"))
 	if err != nil || stdout != "out" || stderr != "err" {
 		t.Fatalf("ExecStdinContext() = %q, %q, %v", stdout, stderr, err)
 	}
@@ -110,7 +110,7 @@ func TestExecStdinContextTimeLimit(t *testing.T) {
 	installFakeCommand(t, "docker", "sleep 5\n")
 	d := &DockerBackend{executor: NewCommandExecutor(), project: "infrahub"}
 	start := time.Now()
-	_, _, err := d.ExecStdinContext(context.Background(), 200*time.Millisecond, "infrahub-server", []string{"true"}, nil)
+	_, _, err := d.ExecStdinContext(context.Background(), 200*time.Millisecond, "infrahub-server", []string{"true"}, nil, nil)
 	var timeout *timeoutError
 	if !errors.As(err, &timeout) {
 		t.Fatalf("error = %v, want *timeoutError", err)
@@ -211,7 +211,7 @@ func TestKubernetesLocateTempo(t *testing.T) {
 
 func TestKubernetesExecStdinContext(t *testing.T) {
 	k, dir := newKubernetesTempoBackend(t)
-	stdout, _, err := k.ExecStdinContext(context.Background(), time.Minute, "infrahub-server", []string{"python", "-c", "x"}, []byte("secret\n"))
+	stdout, _, err := k.ExecStdinContext(context.Background(), time.Minute, "infrahub-server", []string{"python", "-c", "x"}, nil, []byte("secret\n"))
 	if err != nil || !strings.Contains(stdout, `"status": 200`) {
 		t.Fatalf("ExecStdinContext() = %q, %v", stdout, err)
 	}

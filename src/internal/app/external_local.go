@@ -686,6 +686,12 @@ func (iops *InfrahubOps) startLocalWorkload(service string, role workloadRole) (
 		return "", nil, nil, err
 	}
 
+	return iops.startLocalWorkloadWith(service, role, credentials)
+}
+
+// startLocalWorkloadWith is startLocalWorkload with the credentials given
+// rather than read from the configuration (see newTransientWorkloadSpecWith).
+func (iops *InfrahubOps) startLocalWorkloadWith(service string, role workloadRole, credentials map[string]string) (string, *localWorkload, func(), error) {
 	host := iops.directHost()
 
 	// The scratch path is both the child's working directory and a path in its
