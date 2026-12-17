@@ -13,6 +13,23 @@ Releases up to and including v2.3.0 predate this file; their notes are on the [G
 
 <!-- towncrier release notes start -->
 
+## [2.7.0](https://github.com/opsmill/infrahub-backup/tree/v2.7.0) - 2026-12-17
+
+### Changed
+
+- `infrahub-collect create` now exits with an error when `--telemetry-days` or `INFRAHUB_TELEMETRY_DAYS` is `0`, a negative number, or not a number. Before, these values exported 30 days of telemetry snapshots without a warning.
+
+### Fixed
+
+- The Infrahub Collect documentation and the command reference now describe the telemetry export that troubleshooting bundles include (`telemetry/telemetry-export.json`): what it holds, that it is not masked, when the collector records it as `skipped`, and the `--telemetry-days` flag with its `INFRAHUB_TELEMETRY_DAYS` environment variable. ([#169](https://github.com/opsmill/infrahub-backup/issues/169))
+- `infrahub-collect` now records the telemetry collector as failed, not skipped, when it cannot run commands in the task worker container, for example because the Kubernetes API server refuses `pods/exec`. A failing telemetry export, such as one with no snapshots in the requested window, is still recorded as skipped. ([#170](https://github.com/opsmill/infrahub-backup/issues/170))
+- When copying a file into or out of a container fails, the error now includes what kubectl or Docker reported, such as the API server's refusal, instead of only `exit status 1`. This applies to the database log collector and the telemetry collector of `infrahub-collect`, and to the copies `infrahub-backup` makes. On Kubernetes, the error also includes what kubectl reported when scaling a workload down or back up fails, which `infrahub-backup` does during a backup or a restore and `infrahub-collect` does with `--include-backup`. It also includes what kubectl reported when reading the restart counts of a pod's containers fails, so the failure reason of the log collectors and the task worker collector of `infrahub-collect` names the refused verb and resource. ([#170](https://github.com/opsmill/infrahub-backup/issues/170))
+- The Kubernetes backup permissions table no longer lists `patch` on `deployments` and `statefulsets`, which the backup does not use. The page now explains that the backup scales workloads with `kubectl scale`, which needs `patch` on the `deployments/scale` and `statefulsets/scale` subresources, and that a Role you write yourself needs only `patch` on these two subresources and `get` and `list` on `deployments` and `statefulsets`. ([#170](https://github.com/opsmill/infrahub-backup/issues/170))
+- The Infrahub Collect documentation now lists the Kubernetes permissions that a default collection, `--benchmark`, and `--include-backup` use, and the two temporary files a default collection writes inside a container. It no longer states that collection needs no write or scale permissions. ([#170](https://github.com/opsmill/infrahub-backup/issues/170))
+- Two `infrahub-collect create` runs against the same deployment at the same time no longer overwrite or delete each other's telemetry export. Each run now writes the export to its own temporary file in the `task-worker` container.
+- When the telemetry export fails, `telemetry/telemetry-export.err.txt` now records the command, the error, and what `infrahubctl` printed, like the `.err.txt` file of every other failed command in the bundle. Before, the file held only the `infrahubctl` output and was missing when the export printed nothing, for example after a timeout.
+- `infrahub-backup restore` now completes on a deployment that has no `message-queue` service, such as an Infrahub deployment that uses the Redis message bus driver instead of RabbitMQ. During a restore, the tool restarts the cache and `message-queue`; it now restarts `message-queue` only when the deployment has that service, and logs `The deployment has no message-queue service` when it does not. Before, the restore stopped with an error at that point, after it had stopped the Infrahub services: on Docker Compose, `docker compose start cache message-queue` failed with `no such service: "message-queue"` and did not start the cache either, and on Kubernetes the restore failed with `failed to resolve workload for message-queue`. When the tool cannot determine whether the deployment has a `message-queue` service, it restarts the service as before, and a failure to start it still fails the restore.
+
 ## [2.6.1](https://github.com/opsmill/infrahub-backup/tree/v2.6.1) - 2026-11-26
 
 ### Fixed
