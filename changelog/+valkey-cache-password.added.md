@@ -1,0 +1,1 @@
+Added support for the cache password of the official Valkey Helm chart, which the Infrahub Helm charts 5.0.0 install. When that chart requires a password, a restore now deletes the keys of the cache instead of logging `Failed to wipe cache data`.

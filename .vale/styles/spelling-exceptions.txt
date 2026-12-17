@@ -321,6 +321,7 @@ UUIDs
 uv
 validator
 validators
+Valkey
 Version Control
 Vite
 Vitest
