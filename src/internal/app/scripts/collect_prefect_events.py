@@ -3,9 +3,14 @@
 The Prefect CLI has no non-streaming events command, so this script queries
 the server's events API directly. It runs inside a task-worker (or the
 task-manager itself where no worker is deployed); both ship httpx as a Prefect
-dependency, and a worker's PREFECT_API_URL already points at the server. The
-events endpoint caps the page size at 50, so recent events are gathered by
-following next_page links.
+dependency. The events endpoint caps the page size at 50, so recent events are
+gathered by following next_page links.
+
+The API URL is the one the container is configured with: PREFECT_API_URL when
+the container sets it, otherwise the URL in Prefect's own settings, which
+Infrahub 1.13 and later derive from the Infrahub workflow settings when Prefect
+is imported. The local server is the last resort, for a task-manager container
+that sets neither.
 """
 
 import json
@@ -23,8 +28,23 @@ EVENT_LIMIT = 200
 MAX_PAGES = 20
 
 
+def configured_api_url() -> str:
+    """Return the URL of the Prefect API that this container is configured to use."""
+    from_environment = os.environ.get("PREFECT_API_URL")
+    if from_environment:
+        return from_environment
+    try:
+        from prefect.settings import get_current_settings
+
+        from_settings = get_current_settings().api.url
+    except Exception:
+        # A Prefect release without these settings only reads the variable, which is not set here.
+        from_settings = None
+    return str(from_settings) if from_settings else DEFAULT_API_URL
+
+
 def main() -> int:
-    api_url = os.environ.get("PREFECT_API_URL", DEFAULT_API_URL).rstrip("/")
+    api_url = configured_api_url().rstrip("/")
 
     events = []
     total = 0
