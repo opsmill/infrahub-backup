@@ -95,6 +95,8 @@ func TestFlowRunsCommand(t *testing.T) {
 }
 
 func TestIgnoredArgumentsWarning(t *testing.T) {
+	const warning = "This Infrahub release ignores days_to_keep and batch_size. To change how long flow runs are kept, " +
+		"set INFRAHUB_TASK_MANAGER_RETENTION_TASK_HISTORY on the task manager."
 	cases := []struct {
 		name    string
 		request FlowRunsRequest
@@ -103,9 +105,17 @@ func TestIgnoredArgumentsWarning(t *testing.T) {
 		{
 			name:    "days given",
 			request: FlowRunsRequest{DaysToKeep: 7, BatchSize: 200, ArgumentsGiven: true},
-			want: "This Infrahub release deletes the flow runs older than the task history retention set on the task " +
-				"manager, not the 7 days given; to keep 7 days, set INFRAHUB_TASK_MANAGER_RETENTION_TASK_HISTORY=7d " +
-				"on the task manager",
+			want:    warning,
+		},
+		{
+			name:    "negative days given",
+			request: FlowRunsRequest{DaysToKeep: -1, BatchSize: 200, ArgumentsGiven: true},
+			want:    warning,
+		},
+		{
+			name:    "days and custom batch size given",
+			request: FlowRunsRequest{DaysToKeep: 14, BatchSize: 500, ArgumentsGiven: true},
+			want:    warning,
 		},
 		{
 			name:    "nothing given",

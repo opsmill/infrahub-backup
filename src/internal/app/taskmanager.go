@@ -100,11 +100,8 @@ func ignoredArgumentsWarning(request FlowRunsRequest) string {
 	if !request.ArgumentsGiven {
 		return ""
 	}
-	return fmt.Sprintf(
-		"This Infrahub release deletes the flow runs older than the task history retention set on the task manager, "+
-			"not the %d days given; to keep %d days, set INFRAHUB_TASK_MANAGER_RETENTION_TASK_HISTORY=%dd on the task manager",
-		request.DaysToKeep, request.DaysToKeep, request.DaysToKeep,
-	)
+	return "This Infrahub release ignores days_to_keep and batch_size. To change how long flow runs are kept, " +
+		"set INFRAHUB_TASK_MANAGER_RETENTION_TASK_HISTORY on the task manager."
 }
 
 // FlushStaleRuns cancels running Prefect flow runs that exceeded retention.
