@@ -76,24 +76,10 @@ neo4j:
       dynamic:
         storageClassName: "local-path"
 
-# The Infrahub charts earlier than 5.0.0 install the Bitnami Redis chart, which
-# reads the keys under `master`. The charts 5.0.0 and later install the official
-# Valkey chart, which reads the other keys. Each chart ignores the keys of the
-# other one.
-redis:
-  master:
-    startupProbe:
-      enabled: true
-      initialDelaySeconds: 1
-      periodSeconds: 1
-      timeoutSeconds: 1
-      failureThreshold: 120
-    readinessProbe:
-      initialDelaySeconds: 1
-      periodSeconds: 1
-      timeoutSeconds: 1
-      failureThreshold: 120
-    resourcesPreset: none
+# The Infrahub charts 5.0.0 and later install the official Valkey chart, which
+# reads these keys, and refuse a `redis` key. Earlier charts install the Bitnami
+# Redis chart under `redis`, which keeps its default probes and resources here.
+valkey:
   startupProbe:
     enabled: true
     initialDelaySeconds: 1
@@ -105,6 +91,5 @@ redis:
     periodSeconds: 1
     timeoutSeconds: 1
     failureThreshold: 120
-  # Removes the requests and limits that the Infrahub chart sets, like
-  # resourcesPreset: none above.
+  # Removes the requests and limits that the Infrahub chart sets.
   resources: null
