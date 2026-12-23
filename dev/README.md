@@ -36,6 +36,7 @@ under `specs/archive/`.
 
 ## Current Guidelines
 
+- [infrahub-cli-compatibility.md](guidelines/infrahub-cli-compatibility.md) - Keep operations tools working with older Infrahub commands
 - [collectors.md](guidelines/collectors.md) - Conventions for writing and maintaining collect collectors
 - [kubernetes-backend.md](guidelines/kubernetes-backend.md) - Rules for code that talks to a Kubernetes deployment: stdout-only reads, one ownership decider, bounded operations, credentials, additive metadata
 - [implementation-verification.md](guidelines/implementation-verification.md) - Grep for callers of every new symbol per chunk; verify external premises with a named command
