@@ -2,7 +2,7 @@
 # (a two-digit month: 2026.05.0, where the Neo4j Helm chart writes 2026.5.0). The external path
 # refuses tools older than the server (FR-006), so this must be at least the Neo4j version the
 # current Infrahub release deploys. CI compares the two (scripts/infrahub-neo4j-version.sh --check-dockerfile).
-ARG NEO4J_VERSION=2026.05.0
+ARG NEO4J_VERSION=2026.10.1
 
 # Build stage
 FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS builder
@@ -41,7 +41,8 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \
 FROM neo4j:${NEO4J_VERSION}-enterprise AS neo4j-tools
 
 # Jars neo4j-admin and cypher-shell never load: the server's browser, the S3, Azure and GCS client SDKs
-# (the tool only writes backups to a local directory), Cypher planner and runtimes,
+# (the tool only writes backups to a local directory), the AWS, Azure and Google Cloud secret manager
+# clients (the image's neo4j.conf names no secret manager), Cypher planner and runtimes,
 # HTTP server and metrics, Parquet/Arrow import, and native libraries for macOS and Windows. Checked
 # by loading classes during a remote backup, inspect, restore, consistency check and cypher-shell
 # over plain and verified TLS Bolt.
@@ -60,7 +61,7 @@ RUN cd /opt/neo4j/lib && rm -f \
       hk2-*.jar jakarta.*.jar javax.annotation-api-*.jar jaxb-*.jar jersey-*.jar \
       jetty-alpn-*.jar jetty-ee*.jar jetty-http*.jar jetty-io-*.jar jetty-security-*.jar jetty-server-*.jar \
       jetty-session-*.jar jetty-util-*.jar jetty-xml-*.jar jts-core-*.jar prometheus-metrics-*.jar \
-      annotations-2.*.jar apache-client-2.*.jar arns-2.*.jar auth-2.*.jar aws-*.jar checksums-*.jar \
+      annotations-2.*.jar apache5-client-*.jar arns-2.*.jar auth-2.*.jar aws-*.jar checksums-*.jar \
       crt-core-*.jar endpoints-spi-*.jar http-auth-*.jar http-client-spi-*.jar identity-spi-*.jar \
       json-utils-2.*.jar metrics-spi-*.jar netty-nio-client-*.jar profiles-2.*.jar protocol-core-*.jar \
       regions-*.jar retries-*.jar s3-2.*.jar s3-transfer-manager-*.jar sdk-core-*.jar \
@@ -72,7 +73,10 @@ RUN cd /opt/neo4j/lib && rm -f \
       api-common-*.jar gax-*.jar google-api-*.jar google-auth-*.jar google-cloud-core-*.jar \
       google-cloud-monitoring-*.jar google-http-client-*.jar google-oauth-client-*.jar grpc-*.jar \
       proto-google-*.jar protobuf-java-*.jar opencensus-*.jar perfmark-api-*.jar threetenbp-*.jar \
-      guava-*.jar failureaccess-*.jar j2objc-annotations-*.jar conscrypt-openjdk-uber-*.jar
+      guava-*.jar failureaccess-*.jar j2objc-annotations-*.jar conscrypt-openjdk-uber-*.jar \
+      neo4j-secret-manager-cloud-*.jar secretsmanager-*.jar google-cloud-secretmanager-*.jar \
+      azure-security-keyvault-secrets-*.jar httpclient5-*.jar httpcore5-*.jar \
+      common-0.*.jar protobuf-0.*.jar runtime-0.*.jar threeten-extra-*.jar
 
 # Java runtime stage: a jlink runtime with the modules the Neo4j tool jars reference (jdeps) plus
 # modules loaded by reflection or service lookup. binutils provides the objcopy that --strip-debug runs.

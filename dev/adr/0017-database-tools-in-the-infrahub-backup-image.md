@@ -40,12 +40,16 @@ and deployments whose databases are all internal still pull nothing.
 - Running the tool as a pod in the namespace needs no permission to create workloads for the
   external path, because nothing is created.
 - The image grows by a Java runtime and the Neo4j tool libraries, from 34 MiB to 156 MiB
-  compressed (arm64, measured 2026-10-13; 174 MiB with the 2026.05.0 tools, measured 2026-11-26). The growth applies to every user of the image,
-  including users whose databases are all internal. To keep it at that size, the Java runtime is
+  compressed (arm64, measured 2026-10-13; 174 MiB with the 2026.05.0 tools, measured 2026-11-26;
+  187 MiB with the 2026.10.1 tools on amd64, where the 2026.05.0 tools give 177 MiB, both measured
+  2026-12-28). The growth applies to every user of the image, including users whose databases are
+  all internal. To keep it at that size, the Java runtime is
   built with `jlink` from the modules the tools use, and the Neo4j jars that the tools never load
   are removed, including the S3, Azure and Google Cloud client libraries, because the tool only
   ever writes a backup to a local directory. The image's `neo4j-admin` therefore cannot write to
-  cloud storage. A Neo4j upgrade therefore needs that jar list checked again with a real backup,
+  cloud storage. The clients of the AWS, Azure and Google Cloud secret managers, which Neo4j
+  2026.10.1 adds, are removed too, because the image's `neo4j.conf` names no secret manager. A Neo4j
+  upgrade therefore needs that jar list checked again with a real backup,
   restore and `cypher-shell` run; `scripts/check-image-tools.sh` only checks that the tools start.
 - OpsMill now redistributes Neo4j Enterprise tool binaries in this image. The PR author confirmed
   that this is cleared, as OpsMill already redistributes Neo4j Enterprise with
@@ -56,10 +60,10 @@ and deployments whose databases are all internal still pull nothing.
   This happened with release 2.6.0: its tools were at 2025.10.1 while the Infrahub chart deployed
   Neo4j 2026.5.0, and the end-to-end tests ran an older server, so they did not report it
   (INBOX-487). Since then the `Dockerfile` names the Neo4j release once (`ARG NEO4J_VERSION`,
-  2026.05.0 at the time of writing), the end-to-end tests start their own Neo4j servers at the
+  2026.10.1 since 2026-12-28), the end-to-end tests start their own Neo4j servers at the
   version the Infrahub chart deploys (`scripts/infrahub-neo4j-version.sh`), and CI fails when the
   tools are older than that version. The Java runtime follows the major version the `neo4j` image
-  ships (Java 25 for 2026.05.0, Java 21 for 2025.10.1).
+  ships (Java 25 for 2026.05.0 and 2026.10.1, Java 21 for 2025.10.1).
 - A development build has no published image of its own version, so it has to be given the image
   explicitly. The end-to-end tests have to build the image and load it into the test cluster.
 - Two code paths now run the tools: in a temporary workload, and in the tool's own process. Both
