@@ -9,6 +9,8 @@ from kubernetes_asyncio import client as kubeclient
 from kubernetes_asyncio import config as kubeconfig
 from pytest_asyncio import is_async_test
 
+from tests.helpers.vcluster import create_vcluster
+
 TESTS_DIR = Path(__file__).parent.resolve()
 
 # A session that declares a Neo4j cluster topology gets a vcluster with three nodes, so
@@ -47,7 +49,7 @@ async def vcluster(
         create_cmd.extend(["--values", str(VCLUSTER_THREE_NODES_VALUES)])
     if vcluster_dir:
         create_cmd.extend(["--config", vcluster_dir])
-    subprocess.run(create_cmd, check=True)
+    create_vcluster(create_cmd, cluster_name)
 
     # Export kubeconfig
     connect_cmd = ["vcluster", "connect", cluster_name, "--print", "--driver=docker"]
