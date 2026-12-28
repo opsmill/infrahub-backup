@@ -13,6 +13,13 @@ Releases up to and including v2.3.0 predate this file; their notes are on the [G
 
 <!-- towncrier release notes start -->
 
+## [2.8.0](https://github.com/opsmill/infrahub-backup/tree/v2.8.0) - 2026-12-28
+
+### Added
+
+- Added support for external Neo4j 2026.10.1 databases, the Neo4j version of the Infrahub Helm charts 5.0.0. The `infrahub-backup` image now carries the Neo4j tools at version 2026.10.1. Release 2.7.0 carried the tools at 2026.05.0 and refused that server with the error "the database utility (2026.05.0) is older than the server (2026.10.1)".
+- Added support for the cache password of the official Valkey Helm chart, which the Infrahub Helm charts 5.0.0 install. When that chart requires a password, a restore now deletes the keys of the cache instead of logging `Failed to wipe cache data`.
+
 ## [2.7.0](https://github.com/opsmill/infrahub-backup/tree/v2.7.0) - 2026-12-17
 
 ### Changed
