@@ -96,7 +96,7 @@ func TestFlowRunsCommand(t *testing.T) {
 
 func TestIgnoredArgumentsWarning(t *testing.T) {
 	const warning = "This Infrahub release ignores days_to_keep and batch_size. To change how long flow runs are kept, " +
-		"set INFRAHUB_TASK_MANAGER_RETENTION_TASK_HISTORY on the task manager."
+		"set INFRAHUB_TASK_MANAGER_RETENTION_TASK_HISTORY on every Infrahub container to a duration from 1d to 365d, such as 90d."
 	cases := []struct {
 		name    string
 		request FlowRunsRequest
