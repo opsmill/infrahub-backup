@@ -348,32 +348,47 @@ def _infrahub_values_path(tmp_path_factory, overlay: dict | None = None):
     return values_path
 
 
-def _helm_install_infrahub(kubeconfig_path: str, namespace: str, values_path) -> None:
-    """Install Infrahub via Helm into a namespace and wait for it to be ready."""
-    subprocess.run(
-        [
-            "helm",
-            "upgrade",
-            "--install",
-            "infrahub",
-            "--dependency-update",
-            "--create-namespace",
-            "-n",
-            namespace,
-            os.environ.get(
-                "INFRAHUB_HELM_CHART",
-                "oci://registry.opsmill.io/opsmill/chart/infrahub",
-            ),
-            "-f",
-            str(values_path),
-            "--kubeconfig",
-            kubeconfig_path,
-            "--wait",
-            "--timeout",
-            "10m",
-        ],
-        check=True,
-    )
+def _helm_install_infrahub(
+    kubeconfig_path: str, namespace: str, values_path, *, neo4j_namespace: str | None = None
+) -> None:
+    """Install Infrahub via Helm into a namespace and wait for it to be ready.
+
+    When the install fails, the logs of the namespace are printed, and those of `neo4j_namespace`
+    for a Neo4j cluster that runs in a namespace of its own.
+
+    Raises:
+        subprocess.CalledProcessError: Helm failed or Infrahub was not ready in time.
+
+    """
+    install_cmd = [
+        "helm",
+        "upgrade",
+        "--install",
+        "infrahub",
+        "--dependency-update",
+        "--create-namespace",
+        "-n",
+        namespace,
+        os.environ.get(
+            "INFRAHUB_HELM_CHART",
+            "oci://registry.opsmill.io/opsmill/chart/infrahub",
+        ),
+        "-f",
+        str(values_path),
+        "--kubeconfig",
+        kubeconfig_path,
+        "--wait",
+        "--timeout",
+        "10m",
+    ]
+    try:
+        subprocess.run(install_cmd, check=True)
+    except subprocess.CalledProcessError:
+        # A test that fails during its setup gets no other log dump.
+        _dump_namespace_logs(kubeconfig_path, namespace)
+        if neo4j_namespace:
+            _dump_namespace_logs(kubeconfig_path, neo4j_namespace)
+        raise
 
 
 # ---------------------------------------------------------------------------
@@ -1568,7 +1583,12 @@ async def infrahub_k8s_external_neo4j_cluster(
         },
     )
     overlay = _neo4j_cluster_infrahub_overlay(address)
-    _helm_install_infrahub(kubeconfig_path, namespace, _infrahub_values_path(tmp_path_factory, overlay=overlay))
+    _helm_install_infrahub(
+        kubeconfig_path,
+        namespace,
+        _infrahub_values_path(tmp_path_factory, overlay=overlay),
+        neo4j_namespace=NEO4J_EXTERNAL_CLUSTER_NAMESPACE,
+    )
 
     async with portforward_infrahub(kubeconfig_path, namespace):
         pass  # health check happens inside the context manager

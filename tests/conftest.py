@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import uuid
@@ -136,6 +137,16 @@ def _dump_namespace_logs(kubeconfig: str, namespace: str) -> None:
         print(f"{'=' * 60}")
         print(res_result.stdout or "(no output)")
 
+    events = subprocess.run(
+        ["kubectl", "--kubeconfig", kubeconfig, "get", "events", "-n", namespace, "--sort-by=.lastTimestamp"],
+        capture_output=True,
+        text=True,
+    )
+    print(f"\n{'=' * 60}")
+    print(f"events in namespace '{namespace}'")
+    print(f"{'=' * 60}")
+    print(events.stdout or "(no output)")
+
     # Get pod names and dump logs
     pod_result = subprocess.run(
         ["kubectl", "--kubeconfig", kubeconfig, "get", "pods", "-n", namespace, "-o", "name"],
@@ -158,6 +169,7 @@ def _dump_namespace_logs(kubeconfig: str, namespace: str) -> None:
                 "-n",
                 namespace,
                 "--all-containers",
+                "--ignore-errors",
                 "--tail=200",
             ],
             capture_output=True,
@@ -166,3 +178,47 @@ def _dump_namespace_logs(kubeconfig: str, namespace: str) -> None:
         print(log_result.stdout or "(no logs)")
         if log_result.stderr:
             print(f"(stderr) {log_result.stderr}")
+
+    # A container that crashed at startup gives its reason only in the logs of the run before the restart.
+    for pod, container in _restarted_containers(kubeconfig, namespace):
+        print(f"\n{'=' * 60}")
+        print(f"Logs before the last restart: {namespace}/{pod} ({container})")
+        print(f"{'=' * 60}")
+        previous = subprocess.run(
+            [
+                "kubectl",
+                "--kubeconfig",
+                kubeconfig,
+                "logs",
+                pod,
+                "-n",
+                namespace,
+                "-c",
+                container,
+                "--previous",
+                "--tail=200",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        print(previous.stdout or "(no logs)")
+        if previous.stderr:
+            print(f"(stderr) {previous.stderr}")
+
+
+def _restarted_containers(kubeconfig: str, namespace: str) -> list[tuple[str, str]]:
+    """Return the pod and container name of each container that restarted at least once."""
+    result = subprocess.run(
+        ["kubectl", "--kubeconfig", kubeconfig, "get", "pods", "-n", namespace, "-o", "json"],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        return []
+    return [
+        (pod["metadata"]["name"], status["name"])
+        for pod in json.loads(result.stdout)["items"]
+        for key in ("initContainerStatuses", "containerStatuses")
+        for status in pod["status"].get(key, [])
+        if status["restartCount"] > 0
+    ]
