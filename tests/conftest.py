@@ -169,6 +169,7 @@ def _dump_namespace_logs(kubeconfig: str, namespace: str) -> None:
                 "-n",
                 namespace,
                 "--all-containers",
+                "--ignore-errors",
                 "--tail=200",
             ],
             capture_output=True,
