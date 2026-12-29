@@ -274,20 +274,15 @@ against older Infrahub releases.
 These rules apply when a command, API, option or setting changes in Infrahub, Neo4j, Prefect, Tempo
 or the cache.
 
-- **Keep the old form working next to the new one.** For example, a restore reads the cache password
-  from the variables of the Valkey chart and from `REDIS_PASSWORD`. When an old form can be removed
-  is not decided, so ask before you remove one.
-- **Detect the form from what the deployment answers, not from the Infrahub version number.** The
-  tools run an embedded script when the task worker answers `No such command`, and read the older
-  Tempo endpoint when the newer one answers 404.
+- **Keep the old form working next to the new one.** When an old form can be removed is not decided,
+  so ask before you remove one.
+- **Detect the form from what the deployment answers, not from the Infrahub version number.**
 - **Try the other form only after a refusal that changed nothing.** Match that exact refusal and
-  return every other error. A cluster restore sends `CREATE DATABASE` again only when Neo4j refuses
-  the name of the older option.
+  return every other error.
 - **Before a command that deletes data, check which form the deployment supports.** See
   [Compatibility with older Infrahub commands](dev/guidelines/infrahub-cli-compatibility.md).
-- **Warn when the new form ignores a value the user gave**, as `flush flow-runs` does for
-  `days_to_keep`.
-- **Test both forms**, as `src/internal/app/backup_neo4j_cluster_test.go` does.
+- **Warn when the new form ignores a value the user gave.**
+- **Test both forms.**
 
 For external databases, the tools compare version numbers instead. They stop when the database
 utility is older than the server, and warn when it is newer
