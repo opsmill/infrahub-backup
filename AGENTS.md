@@ -264,8 +264,10 @@ The codebase follows a command-pattern architecture using Cobra for CLI structur
 
 ## Breaking Changes
 
-A user can run the latest tools against an older Infrahub release, so each release of the tools
-supports both the old and the new form of whatever changed.
+Each release of the tools must work with older Infrahub releases, so it supports both the old and the
+new form of whatever changed. The download link always serves the latest tools, and no published
+table says which release of the tools fits which Infrahub release, so users run the latest tools
+against older Infrahub releases.
 
 ### Changes in Infrahub or Its Components
 
