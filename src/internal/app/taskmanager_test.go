@@ -1,132 +1,79 @@
 package app
 
 import (
-	"reflect"
+	"errors"
+	"slices"
+	"strings"
 	"testing"
 )
 
-// Help texts of `infrahub tasks flush flow-runs`, printed with COLUMNS=100 by the Infrahub 1.11.4 image and by a
-// build of the change that ships in Infrahub 1.13.
-const (
-	flowRunsHelpBefore113 = ` Usage: infrahub tasks flush flow-runs [OPTIONS] [CONFIG_FILE]
-
- Flush old task runs.
-
-╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
-│   config_file      [CONFIG_FILE]  [env var: INFRAHUB_CONFIG] [default: infrahub.toml]            │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --days-to-keep        INTEGER  [default: 30]                                                     │
-│ --batch-size          INTEGER  [default: 100]                                                    │
-│ --help                         Show this message and exit.                                       │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯`
-
-	flowRunsHelpFrom113 = ` Usage: infrahub tasks flush flow-runs [OPTIONS] [CONFIG_FILE]
-
- Delete the finished task runs older than the task history retention, with their logs and
- artifacts.
-
- Raises:     typer.Exit: With code 1 when the cleanup fails.
-
-╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
-│   config_file      [CONFIG_FILE]  [env var: INFRAHUB_CONFIG] [default: infrahub.toml]            │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --rewrite          After the deletes, rewrite each task history and activity log table whose     │
-│                    live rows hold less than half of its disk space, to return that space to the  │
-│                    disk. Tasks that write to a table wait while it is rewritten.                 │
-│ --help             Show this message and exit.                                                   │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯`
-)
-
-func TestTaskManagerOwnsRetention(t *testing.T) {
-	cases := []struct {
-		name string
-		help string
-		want bool
+func TestFlushFlowRuns(t *testing.T) {
+	const probe = "infrahub tasks flush flow-runs --help"
+	for _, tc := range []struct {
+		name        string
+		help        string
+		probeErr    error
+		days, batch int
+		wantCommand string
+		wantWarning bool
+		wantErr     bool
 	}{
-		{name: "before 1.13", help: flowRunsHelpBefore113, want: false},
-		{name: "from 1.13", help: flowRunsHelpFrom113, want: true},
 		{
-			name: "colored help from 1.13",
-			help: "│ \x1b[1;36m-\x1b[0m\x1b[1;36m-rewrite\x1b[0m  Return unused disk space. │",
-			want: true,
+			name: "1.12 keeps explicit arguments", help: "--days-to-keep INTEGER  --batch-size INTEGER",
+			days: 7, batch: 100, wantCommand: "infrahub tasks flush flow-runs --days-to-keep 7 --batch-size 100",
 		},
 		{
-			name: "colored legacy option still owns retention",
-			help: "--rewrite  \x1b[1;36m-\x1b[0m\x1b[1;36m-days-to-keep\x1b[0m INTEGER",
-			want: false,
+			name: "1.12 keeps defaults with colored help", help: "\x1b[36m-\x1b[0m-days-to-keep INTEGER  --batch-size INTEGER",
+			days: 30, batch: 200, wantCommand: "infrahub tasks flush flow-runs --days-to-keep 30 --batch-size 200",
 		},
-		{name: "no help", help: "", want: false},
-	}
-	for _, tc := range cases {
+		{
+			name: "1.13 warns even with defaults", help: "--rewrite    Return disk space.",
+			days: 30, batch: 200, wantWarning: true,
+		},
+		{
+			name: "1.13 never substitutes server retention for requested days", help: "\x1b[36m-\x1b[0m-rewrite",
+			days: 90, batch: 100, wantWarning: true,
+		},
+		{name: "empty help", wantErr: true},
+		{name: "unrecognized help", help: "--help", wantErr: true},
+		{name: "failed probe", probeErr: errors.New("task worker offline"), wantErr: true},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := taskManagerOwnsRetention(tc.help); got != tc.want {
-				t.Fatalf("taskManagerOwnsRetention() = %v, want %v", got, tc.want)
+			logs := captureLogs(t)
+			var commands []string
+			backend := newFakeCollectBackend()
+			backend.execFn = func(service string, cmd []string, opts *ExecOptions) (string, error) {
+				if service != "task-worker" || cmd[0] == "printenv" {
+					return "", nil
+				}
+				command := strings.Join(cmd, " ")
+				commands = append(commands, command)
+				if command == probe {
+					return tc.help, tc.probeErr
+				}
+				return "", nil
 			}
-		})
-	}
-}
-
-func TestFlowRunsCommand(t *testing.T) {
-	cases := []struct {
-		name    string
-		request FlowRunsRequest
-		want    []string
-	}{
-		{
-			name:    "without rewrite",
-			request: FlowRunsRequest{DaysToKeep: 7, BatchSize: 200, ArgumentsGiven: true},
-			want:    []string{"infrahub", "tasks", "flush", "flow-runs"},
-		},
-		{
-			name:    "with rewrite",
-			request: FlowRunsRequest{DaysToKeep: 30, BatchSize: 200, Rewrite: true},
-			want:    []string{"infrahub", "tasks", "flush", "flow-runs", "--rewrite"},
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := flowRunsCommand(tc.request); !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("flowRunsCommand() = %v, want %v", got, tc.want)
+			ops := NewInfrahubOps()
+			ops.backend = backend
+			if err := ops.FlushFlowRuns(tc.days, tc.batch); (err != nil) != tc.wantErr {
+				t.Fatalf("FlushFlowRuns() error = %v, wantErr %t", err, tc.wantErr)
 			}
-		})
-	}
-}
-
-func TestIgnoredArgumentsWarning(t *testing.T) {
-	const warning = "This Infrahub release ignores days_to_keep and batch_size. To change how long flow runs are kept, " +
-		"set INFRAHUB_TASK_MANAGER_RETENTION_TASK_HISTORY on every Infrahub container to a duration from 1d to 365d, such as 90d."
-	cases := []struct {
-		name    string
-		request FlowRunsRequest
-		want    string
-	}{
-		{
-			name:    "days given",
-			request: FlowRunsRequest{DaysToKeep: 7, BatchSize: 200, ArgumentsGiven: true},
-			want:    warning,
-		},
-		{
-			name:    "negative days given",
-			request: FlowRunsRequest{DaysToKeep: -1, BatchSize: 200, ArgumentsGiven: true},
-			want:    warning,
-		},
-		{
-			name:    "days and custom batch size given",
-			request: FlowRunsRequest{DaysToKeep: 14, BatchSize: 500, ArgumentsGiven: true},
-			want:    warning,
-		},
-		{
-			name:    "nothing given",
-			request: FlowRunsRequest{DaysToKeep: 30, BatchSize: 200},
-			want:    "",
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := ignoredArgumentsWarning(tc.request); got != tc.want {
-				t.Fatalf("ignoredArgumentsWarning() = %q, want %q", got, tc.want)
+			want := []string{probe}
+			if tc.wantCommand != "" {
+				want = append(want, tc.wantCommand)
+			}
+			if !slices.Equal(commands, want) {
+				t.Fatalf("worker commands = %q, want %q", commands, want)
+			}
+			if tc.wantWarning {
+				for _, word := range []string{"No flow runs were deleted", "infrahub tasks flush flow-runs", "INFRAHUB_TASK_MANAGER_RETENTION_TASK_HISTORY"} {
+					if !strings.Contains(logs.String(), word) {
+						t.Errorf("missing %q in %s", word, logs)
+					}
+				}
+				if strings.Contains(logs.String(), "cleanup completed") {
+					t.Errorf("reported a cleanup on 1.13: %s", logs)
+				}
 			}
 		})
 	}

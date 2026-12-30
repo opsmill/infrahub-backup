@@ -36,72 +36,27 @@ var (
 	}
 )
 
-// FlowRunsRequest is what the user asked `flush flow-runs` for.
-type FlowRunsRequest struct {
-	DaysToKeep int
-	BatchSize  int
-	// ArgumentsGiven is true when the user passed days_to_keep or batch_size.
-	ArgumentsGiven bool
-	Rewrite        bool
-}
-
-// FlushFlowRuns removes completed Prefect runs beyond the retention window.
-//
-// From Infrahub 1.13, `infrahub tasks flush flow-runs` takes no number of days: the task manager deletes up to its
-// own task history retention, and `--rewrite` returns the disk space. Earlier releases take the number of days.
-func (iops *InfrahubOps) FlushFlowRuns(request FlowRunsRequest) error {
-	if err := iops.checkPrerequisites(); err != nil {
-		return err
+// FlushFlowRuns only deletes runs when the deployment honors the requested days to keep.
+func (iops *InfrahubOps) FlushFlowRuns(daysToKeep, batchSize int) error {
+	// Check before deleting. On 1.13 the configured retention can be shorter than the requested window.
+	opts := iops.buildTaskWorkerExecOpts(&ExecOptions{Env: map[string]string{"COLUMNS": "200"}})
+	output, err := iops.Exec("task-worker", []string{"infrahub", "tasks", "flush", "flow-runs", "--help"}, opts)
+	help := ansiEscapeRe.ReplaceAllString(output, "")
+	switch {
+	case taskCommandNotFound(err, help):
+		// Older installations without the command still use the existing script fallback.
+	case err != nil:
+		return fmt.Errorf("could not check infrahub tasks flush flow-runs options: %w", err)
+	case strings.Contains(help, "--days-to-keep"):
+		// Infrahub 1.12 and earlier accept the retention on the command line.
+	case strings.Contains(help, "--rewrite"):
+		logrus.Warn("No flow runs were deleted. On Infrahub 1.13 and later, check INFRAHUB_TASK_MANAGER_RETENTION_TASK_HISTORY " +
+			"and run 'infrahub tasks flush flow-runs' in the Infrahub server container.")
+		return nil
+	default:
+		return fmt.Errorf("unrecognized infrahub tasks flush flow-runs help, no runs were deleted")
 	}
-	if err := iops.DetectEnvironment(); err != nil {
-		return err
-	}
-
-	// Wide enough that the Infrahub CLI prints its help and summary lines without wrapping them.
-	execOpts := iops.buildTaskWorkerExecOpts(&ExecOptions{Env: map[string]string{"COLUMNS": "200"}})
-	help, helpErr := iops.Exec("task-worker", []string{"infrahub", "tasks", "flush", "flow-runs", "--help"}, execOpts)
-	if helpErr != nil || !taskManagerOwnsRetention(help) {
-		if request.Rewrite {
-			logrus.Warn("This Infrahub release cannot rewrite the task history tables; --rewrite is ignored")
-		}
-		return iops.flushTaskRuns(flowRunsConfig, request.DaysToKeep, request.BatchSize)
-	}
-
-	if warning := ignoredArgumentsWarning(request); warning != "" {
-		logrus.Warn(warning)
-	}
-	command := flowRunsCommand(request)
-	logrus.Infof("Running %s in the task worker...", strings.Join(command, " "))
-	if _, err := iops.ExecStream("task-worker", command, execOpts); err != nil {
-		return fmt.Errorf("failed to execute %s: %w", strings.Join(command, " "), err)
-	}
-	logrus.Info("Flow runs cleanup completed")
-	return nil
-}
-
-// taskManagerOwnsRetention reports whether the help of `infrahub tasks flush flow-runs` is the one of Infrahub 1.13
-// and later, which takes no number of days and offers --rewrite.
-func taskManagerOwnsRetention(help string) bool {
-	help = ansiEscapeRe.ReplaceAllString(help, "")
-	return strings.Contains(help, "--rewrite") && !strings.Contains(help, "--days-to-keep")
-}
-
-// flowRunsCommand is the `infrahub tasks flush flow-runs` command of Infrahub 1.13 and later for the request.
-func flowRunsCommand(request FlowRunsRequest) []string {
-	command := []string{"infrahub", "tasks", "flush", "flow-runs"}
-	if request.Rewrite {
-		command = append(command, "--rewrite")
-	}
-	return command
-}
-
-// ignoredArgumentsWarning explains that Infrahub 1.13 and later ignore days_to_keep and batch_size, when they were given.
-func ignoredArgumentsWarning(request FlowRunsRequest) string {
-	if !request.ArgumentsGiven {
-		return ""
-	}
-	return "This Infrahub release ignores days_to_keep and batch_size. To change how long flow runs are kept, " +
-		"set INFRAHUB_TASK_MANAGER_RETENTION_TASK_HISTORY on every Infrahub container to a duration from 1d to 365d, such as 90d."
+	return iops.flushTaskRuns(flowRunsConfig, daysToKeep, batchSize)
 }
 
 // FlushStaleRuns cancels running Prefect flow runs that exceeded retention.
@@ -146,6 +101,11 @@ func (iops *InfrahubOps) flushTaskRuns(config flushConfig, daysToKeep, batchSize
 	return nil
 }
 
+func taskCommandNotFound(err error, output string) bool {
+	return err != nil && (strings.Contains(strings.ToLower(err.Error()), "no such command") ||
+		strings.Contains(strings.ToLower(output), "no such command"))
+}
+
 func (iops *InfrahubOps) runTaskCommandWithFallback(primaryCmd []string, scriptName, scriptTarget string, scriptExecArgs []string) error {
 	commandLabel := strings.Join(primaryCmd, " ")
 	execOpts := iops.buildTaskWorkerExecOpts(nil)
@@ -157,19 +117,7 @@ func (iops *InfrahubOps) runTaskCommandWithFallback(primaryCmd []string, scriptN
 		return nil
 	}
 
-	isCommandNotFound := func(err error, output string) bool {
-		if err == nil {
-			return false
-		}
-		errMsg := strings.ToLower(err.Error())
-		if strings.Contains(errMsg, "no such command") {
-			return true
-		}
-		outputLower := strings.ToLower(output)
-		return strings.Contains(outputLower, "no such command")
-	}
-
-	if isCommandNotFound(err, output) {
+	if taskCommandNotFound(err, output) {
 		logrus.Infof("infrahub CLI command not available in task-worker, falling back to %s", scriptName)
 		scriptContent, readErr := readEmbeddedScript(scriptName)
 		if readErr != nil {
