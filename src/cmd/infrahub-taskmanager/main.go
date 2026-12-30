@@ -36,8 +36,10 @@ func main() {
 	}
 
 	flowRunsCmd := &cobra.Command{
-		Use:          "flow-runs [days_to_keep] [batch_size]",
-		Short:        "Delete completed/failed/cancelled flow runs older than the retention period",
+		Use:   "flow-runs [days_to_keep] [batch_size]",
+		Short: "Delete old flow runs on Infrahub 1.12 and earlier",
+		Long: "Delete old flow runs on Infrahub 1.12 and earlier. On Infrahub 1.13 and later, " +
+			"this command only warns. Use 'infrahub tasks flush flow-runs' in the Infrahub server container.",
 		Args:         cobra.RangeArgs(0, 2),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {

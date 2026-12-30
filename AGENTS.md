@@ -262,6 +262,45 @@ The codebase follows a command-pattern architecture using Cobra for CLI structur
 - **Streaming Output**: Commands stream output in real-time for user feedback
 - **Shared Configuration**: All binaries use the same configuration system and environment variables
 
+## Breaking Changes
+
+Each release of the tools must work with older Infrahub releases, so it supports both the old and the
+new form of whatever changed. The download link always serves the latest tools, and no published
+table says which release of the tools fits which Infrahub release, so users run the latest tools
+against older Infrahub releases.
+
+### Changes in Infrahub or Its Components
+
+These rules apply when a command, API, option or setting changes in Infrahub, Neo4j, Prefect, Tempo
+or the cache.
+
+- **Keep the old form working next to the new one.** When an old form can be removed is not decided,
+  so ask before you remove one.
+- **Detect the form from what the deployment answers, not from the Infrahub version number.**
+- **Try the other form only after a refusal that changed nothing.** Match that exact refusal and
+  return every other error.
+- **Before a command that deletes data, check which form the deployment supports.** See
+  [Compatibility with older Infrahub commands](dev/guidelines/infrahub-cli-compatibility.md).
+- **Warn when the new form ignores a value the user gave.**
+- **Test both forms.**
+
+For external databases, the tools compare version numbers instead. They stop when the database
+utility is older than the server, and warn when it is newer
+([ADR 0011](dev/adr/0011-asymmetric-version-compatibility.md)).
+
+### Changes in the Tools
+
+- **Commands, flags and environment variables:** add new ones, and do not remove or rename released
+  ones. Give a new flag a default that keeps the current behavior.
+- **Backups:** a new release restores the backups of earlier releases, or documents a migration path
+  ([constitution](.specify/memory/constitution.md)). Only add metadata fields, and define what a
+  missing field means ([ADR 0013](dev/adr/0013-incomplete-captures-removed-metadata-additive.md)).
+- **Service names:** renaming a Docker Compose or Kubernetes service name, or assuming a new one, is
+  a breaking change ([constitution](.specify/memory/constitution.md)).
+
+If you cannot avoid a breaking change, label the pull request `changes/major` and write in the
+changelog fragment what users must do before they update.
+
 ## Docker Compose Dependencies
 
 All tools assume Infrahub is deployed using Docker Compose with these service names:

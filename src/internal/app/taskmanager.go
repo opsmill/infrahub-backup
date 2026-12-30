@@ -36,8 +36,26 @@ var (
 	}
 )
 
-// FlushFlowRuns removes completed Prefect runs beyond the retention window.
+// FlushFlowRuns only deletes runs when the deployment honors the requested days to keep.
 func (iops *InfrahubOps) FlushFlowRuns(daysToKeep, batchSize int) error {
+	// Check before deleting. On 1.13 the configured retention can be shorter than the requested window.
+	opts := iops.buildTaskWorkerExecOpts(&ExecOptions{Env: map[string]string{"COLUMNS": "200"}})
+	output, err := iops.Exec("task-worker", []string{"infrahub", "tasks", "flush", "flow-runs", "--help"}, opts)
+	help := ansiEscapeRe.ReplaceAllString(output, "")
+	switch {
+	case taskCommandNotFound(err, help):
+		// Older installations without the command still use the existing script fallback.
+	case err != nil:
+		return fmt.Errorf("could not check infrahub tasks flush flow-runs options: %w", err)
+	case strings.Contains(help, "--days-to-keep") && strings.Contains(help, "--batch-size"):
+		// Only the legacy command accepts both flags. The new command also supports --days-to-keep.
+	case strings.Contains(help, "--rewrite"):
+		logrus.Warn("No flow runs were deleted. On Infrahub 1.13 and later, check INFRAHUB_TASK_MANAGER_RETENTION_TASK_HISTORY " +
+			"and run 'infrahub tasks flush flow-runs' in the Infrahub server container.")
+		return nil
+	default:
+		return fmt.Errorf("unrecognized infrahub tasks flush flow-runs help, no runs were deleted")
+	}
 	return iops.flushTaskRuns(flowRunsConfig, daysToKeep, batchSize)
 }
 
@@ -83,6 +101,11 @@ func (iops *InfrahubOps) flushTaskRuns(config flushConfig, daysToKeep, batchSize
 	return nil
 }
 
+func taskCommandNotFound(err error, output string) bool {
+	return err != nil && (strings.Contains(strings.ToLower(err.Error()), "no such command") ||
+		strings.Contains(strings.ToLower(output), "no such command"))
+}
+
 func (iops *InfrahubOps) runTaskCommandWithFallback(primaryCmd []string, scriptName, scriptTarget string, scriptExecArgs []string) error {
 	commandLabel := strings.Join(primaryCmd, " ")
 	execOpts := iops.buildTaskWorkerExecOpts(nil)
@@ -94,19 +117,7 @@ func (iops *InfrahubOps) runTaskCommandWithFallback(primaryCmd []string, scriptN
 		return nil
 	}
 
-	isCommandNotFound := func(err error, output string) bool {
-		if err == nil {
-			return false
-		}
-		errMsg := strings.ToLower(err.Error())
-		if strings.Contains(errMsg, "no such command") {
-			return true
-		}
-		outputLower := strings.ToLower(output)
-		return strings.Contains(outputLower, "no such command")
-	}
-
-	if isCommandNotFound(err, output) {
+	if taskCommandNotFound(err, output) {
 		logrus.Infof("infrahub CLI command not available in task-worker, falling back to %s", scriptName)
 		scriptContent, readErr := readEmbeddedScript(scriptName)
 		if readErr != nil {

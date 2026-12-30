@@ -1,0 +1,1 @@
+On Infrahub 1.13 and later, `infrahub-taskmanager flush flow-runs` now warns and exits without deleting any runs. Check `INFRAHUB_TASK_MANAGER_RETENTION_TASK_HISTORY` before running `infrahub tasks flush flow-runs` in the Infrahub server container. On Infrahub 1.12 and earlier, the standalone command still accepts the number of days to keep and the batch size.
