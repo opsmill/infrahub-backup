@@ -1,0 +1,1 @@
+Changed `infrahub-collect` to query the task manager through the API URL that each container is configured with, so that the task manager state is collected on Infrahub 1.13 and later, where the task workers derive the URL from the Infrahub workflow settings and no longer set `PREFECT_API_URL`.

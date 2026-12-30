@@ -31,6 +31,9 @@ const neo4jLogPath = "/logs"
 // default, and the command runs inside that container.
 const prefectServerAPIFallback = "http://localhost:4200/api"
 
+// taskManagerService is the service that runs the Prefect server.
+const taskManagerService = "task-manager"
+
 // infrahubServerAPIFallback is used when INFRAHUB_INTERNAL_ADDRESS is not
 // discoverable: the fetch runs inside the infrahub-server container, where
 // the API listens on its default port.
@@ -539,18 +542,31 @@ func collectTaskWorkerState(cc *collectContext) error {
 
 // prefectServerCommand wraps a command so it runs with PREFECT_API_URL
 // defaulting to the local Prefect server; a value already present in the
-// container environment wins over the fallback. The fallback therefore only
-// applies when the query runs inside the Prefect server itself — a task-worker
-// already has the variable pointing at the task manager.
+// container environment wins over the fallback. It is only correct inside the
+// container that runs the Prefect server.
 func prefectServerCommand(command ...string) []string {
 	script := fmt.Sprintf(`export PREFECT_API_URL="${PREFECT_API_URL:-%s}"; exec "$@"`, prefectServerAPIFallback)
 	return append([]string{"sh", "-c", script, "sh"}, command...)
 }
 
+// taskManagerQueryCommand returns a Prefect CLI command as it runs in the
+// given service. Inside the task-manager container the API is local, so
+// PREFECT_API_URL defaults to it. A task-worker is left to its own
+// configuration: it either has PREFECT_API_URL in its environment, or, from
+// Infrahub 1.13, Infrahub derives the URL from its workflow settings when the
+// Prefect CLI starts. A localhost default would replace that derived URL and
+// point the query at the worker itself.
+func taskManagerQueryCommand(service string, command ...string) []string {
+	if service == taskManagerService {
+		return prefectServerCommand(command...)
+	}
+	return command
+}
+
 // taskManagerQueryService picks which container the Prefect state queries run
 // in. A task-worker is preferred: it is already an API client of the task
-// manager (its PREFECT_API_URL points there, and taskWorkerDumps' unwrapped
-// `prefect work-pool ls` only works because of it), so a listing that
+// manager (taskWorkerDumps' unwrapped `prefect work-pool ls` only works because
+// of it), so a listing that
 // materializes every recent flow run spends a worker's memory instead of the
 // Prefect server's. That matters because the server is the single point of
 // failure for the whole task pipeline: a field bundle showed
@@ -562,11 +578,11 @@ func prefectServerCommand(command ...string) []string {
 func (cc *collectContext) taskManagerQueryService() string {
 	cb, err := cc.collect()
 	if err != nil {
-		return "task-manager"
+		return taskManagerService
 	}
 	replicas, err := cb.ServiceReplicas("task-worker")
 	if err != nil || len(replicas) == 0 {
-		return "task-manager"
+		return taskManagerService
 	}
 	return "task-worker"
 }
@@ -590,14 +606,17 @@ var taskManagerActiveStates = []string{"PENDING", "RUNNING"}
 // Only `prefect flow-run ls` accepts --output json, so the flow-run dumps are
 // captured as JSON (.json); the other list commands (work-pool, work-queue,
 // task-run, automation) have no JSON option and stay plain text (.txt).
-func taskManagerDumps() []execDumpSpec {
+func taskManagerDumps(service string) []execDumpSpec {
+	query := func(command ...string) []string {
+		return taskManagerQueryCommand(service, command...)
+	}
 	return []execDumpSpec{
-		{filename: "work-pools.txt", command: prefectServerCommand("prefect", "work-pool", "ls")},
-		{filename: "work-queues.txt", command: prefectServerCommand("prefect", "work-queue", "ls")},
-		{filename: "flow-runs.json", command: prefectServerCommand(runListCommand("flow-run", nil, true)...)},
-		{filename: "flow-runs-pending-running.json", command: prefectServerCommand(runListCommand("flow-run", taskManagerActiveStates, true)...)},
-		{filename: "task-runs-pending-running.txt", command: prefectServerCommand(runListCommand("task-run", taskManagerActiveStates, false)...)},
-		{filename: "automations.txt", command: prefectServerCommand("prefect", "automation", "ls")},
+		{filename: "work-pools.txt", command: query("prefect", "work-pool", "ls")},
+		{filename: "work-queues.txt", command: query("prefect", "work-queue", "ls")},
+		{filename: "flow-runs.json", command: query(runListCommand("flow-run", nil, true)...)},
+		{filename: "flow-runs-pending-running.json", command: query(runListCommand("flow-run", taskManagerActiveStates, true)...)},
+		{filename: "task-runs-pending-running.txt", command: query(runListCommand("task-run", taskManagerActiveStates, false)...)},
+		{filename: "automations.txt", command: query("prefect", "automation", "ls")},
 	}
 }
 
@@ -627,7 +646,7 @@ func runListCommand(resource string, states []string, jsonOutput bool) []string 
 func taskManagerCollector() collector {
 	return collector{
 		name: "task-manager-state",
-		skip: skipWhenServiceAbsent("task-manager"),
+		skip: skipWhenServiceAbsent(taskManagerService),
 		run:  collectTaskManagerState,
 	}
 }
@@ -635,7 +654,7 @@ func taskManagerCollector() collector {
 func collectTaskManagerState(cc *collectContext) error {
 	service := cc.taskManagerQueryService()
 	logrus.Debugf("Querying task-manager state from the %s container", service)
-	failures, timeout := cc.runExecDumps(service, taskManagerBundleDir, taskManagerDumps())
+	failures, timeout := cc.runExecDumps(service, taskManagerBundleDir, taskManagerDumps(service))
 
 	dir := filepath.Join(cc.bundleDir, taskManagerBundleDir)
 	eventsPath := filepath.Join(dir, "events.json")

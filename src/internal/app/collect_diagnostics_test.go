@@ -225,8 +225,47 @@ func TestPrefectServerCommand(t *testing.T) {
 	}
 }
 
+// TestTaskManagerQueryCommand covers which container gets the localhost
+// default. In a task-worker of Infrahub 1.13 and later the variable is not set
+// and Infrahub derives the URL itself, so a default there would send the
+// query to the worker instead of the task manager.
+func TestTaskManagerQueryCommand(t *testing.T) {
+	t.Run("leaves a task-worker to its own configuration", func(t *testing.T) {
+		got := taskManagerQueryCommand("task-worker", "prefect", "work-pool", "ls")
+
+		want := []string{"prefect", "work-pool", "ls"}
+		if !equalStrings(got, want) {
+			t.Errorf("taskManagerQueryCommand(task-worker) = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("defaults to the local API inside the task-manager", func(t *testing.T) {
+		got := taskManagerQueryCommand("task-manager", "prefect", "work-pool", "ls")
+
+		want := prefectServerCommand("prefect", "work-pool", "ls")
+		if !equalStrings(got, want) {
+			t.Errorf("taskManagerQueryCommand(task-manager) = %v, want %v", got, want)
+		}
+		if !strings.Contains(got[2], prefectServerAPIFallback) {
+			t.Errorf("wrapper script %q does not default to %s", got[2], prefectServerAPIFallback)
+		}
+	})
+}
+
+func equalStrings(got, want []string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func TestTaskManagerDumps(t *testing.T) {
-	dumps := taskManagerDumps()
+	dumps := taskManagerDumps("task-manager")
 
 	// Only `flow-run ls` accepts --output json, so the flow-run dumps are JSON
 	// and every other list command stays plain text.
@@ -243,6 +282,17 @@ func TestTaskManagerDumps(t *testing.T) {
 	}
 	if len(dumps) != len(want) {
 		t.Fatalf("taskManagerDumps() has %d dumps, want %d", len(dumps), len(want))
+	}
+
+	// The same dumps run unwrapped in a task-worker, which must not get the
+	// localhost default.
+	for i, dump := range taskManagerDumps("task-worker") {
+		if dump.filename != want[i].file {
+			t.Errorf("task-worker dumps[%d].filename = %q, want %q", i, dump.filename, want[i].file)
+		}
+		if dump.command[0] != "prefect" {
+			t.Errorf("task-worker dumps[%d] (%s) command = %v, want an unwrapped prefect invocation", i, dump.filename, dump.command)
+		}
 	}
 
 	for i, dump := range dumps {
@@ -864,7 +914,7 @@ func TestCollectTaskManagerState_RunsInTaskWorker(t *testing.T) {
 		t.Fatalf("collectTaskManagerState failed: %v", err)
 	}
 
-	if len(backend.services) != len(taskManagerDumps())+1 {
+	if len(backend.services) != len(taskManagerDumps("task-worker"))+1 {
 		t.Fatalf("executed %d commands %v, want one per dump plus the events script", len(backend.services), backend.services)
 	}
 	for i, service := range backend.services {
@@ -874,7 +924,7 @@ func TestCollectTaskManagerState_RunsInTaskWorker(t *testing.T) {
 	}
 
 	// The bundle layout is unchanged: only the exec host moved.
-	for _, dump := range append(taskManagerDumps(), execDumpSpec{filename: "events.json"}) {
+	for _, dump := range append(taskManagerDumps("task-worker"), execDumpSpec{filename: "events.json"}) {
 		if _, err := os.Stat(filepath.Join(bundleDir, taskManagerBundleDir, dump.filename)); err != nil {
 			t.Errorf("missing %s in bundle/task-manager/: %v", dump.filename, err)
 		}
