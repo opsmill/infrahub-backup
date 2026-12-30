@@ -47,8 +47,8 @@ func (iops *InfrahubOps) FlushFlowRuns(daysToKeep, batchSize int) error {
 		// Older installations without the command still use the existing script fallback.
 	case err != nil:
 		return fmt.Errorf("could not check infrahub tasks flush flow-runs options: %w", err)
-	case strings.Contains(help, "--days-to-keep"):
-		// Infrahub 1.12 and earlier accept the retention on the command line.
+	case strings.Contains(help, "--days-to-keep") && strings.Contains(help, "--batch-size"):
+		// Only the legacy command accepts both flags. The new command also supports --days-to-keep.
 	case strings.Contains(help, "--rewrite"):
 		logrus.Warn("No flow runs were deleted. On Infrahub 1.13 and later, check INFRAHUB_TASK_MANAGER_RETENTION_TASK_HISTORY " +
 			"and run 'infrahub tasks flush flow-runs' in the Infrahub server container.")

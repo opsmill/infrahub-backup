@@ -34,6 +34,11 @@ func TestFlushFlowRuns(t *testing.T) {
 			name: "1.13 never substitutes server retention for requested days", help: "\x1b[36m-\x1b[0m-rewrite",
 			days: 90, batch: 100, wantWarning: true,
 		},
+		{
+			name: "1.13 supports one-off retention but no batch size", help: "--days-to-keep INTEGER  --rewrite",
+			days: 7, batch: 100, wantWarning: true,
+		},
+		{name: "incomplete help", help: "--days-to-keep INTEGER", wantErr: true},
 		{name: "empty help", wantErr: true},
 		{name: "unrecognized help", help: "--help", wantErr: true},
 		{name: "failed probe", probeErr: errors.New("task worker offline"), wantErr: true},
