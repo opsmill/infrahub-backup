@@ -285,9 +285,12 @@ class TestDockerCollectTraces(TestInfrahubDockerClient):
         assert admin_token not in result.stdout + result.stderr
 
         # Infrahub 1.12 and later report the sampling ratio; earlier versions
-        # have no such API, and the entry then has no sample_ratio.
+        # have no such API, and the entry then has no sample_ratio but says why.
         if "sample_ratio" in details:
             assert details["sample_ratio"]["ratio_in_force"] == 1
+            assert "sample_ratio_missing_reason" not in details
+        else:
+            assert details["sample_ratio_missing_reason"]
 
         # T028, quickstart scenario 6: no Cypher text, client IP address,
         # exception text or removed attribute key in the trace files.

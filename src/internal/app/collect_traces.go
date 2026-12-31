@@ -279,6 +279,9 @@ type traceCollectionDetails struct {
 	SearchLimitReached bool         `json:"search_limit_reached"`
 	TimeLimitReached   bool         `json:"time_limit_reached"`
 	SampleRatio        *sampleRatio `json:"sample_ratio,omitempty"`
+	// SampleRatioMissing is the reason the sampling ratio was not read, so
+	// support can tell a missing token from a rejected one.
+	SampleRatioMissing string `json:"sample_ratio_missing_reason,omitempty"`
 }
 
 // formatTraceDuration renders a duration with its largest exact unit ("1s",
@@ -713,6 +716,7 @@ func collectTraces(cc *collectContext) error {
 			logrus.Warn("The Infrahub API says that tracing is off; the bundle records it")
 		}
 	} else {
+		details.SampleRatioMissing = reason
 		logrus.Infof("Did not record the trace sampling ratio: %s", reason)
 	}
 

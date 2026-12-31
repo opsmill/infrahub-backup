@@ -820,8 +820,16 @@ func TestCollectTracesSampleRatio(t *testing.T) {
 			}
 			if tt.check != nil {
 				tt.check(t, details.SampleRatio)
-			} else if details.SampleRatio != nil {
-				t.Errorf("sample_ratio = %+v, want none", details.SampleRatio)
+				if details.SampleRatioMissing != "" {
+					t.Errorf("sample_ratio_missing_reason = %q, want none", details.SampleRatioMissing)
+				}
+			} else {
+				if details.SampleRatio != nil {
+					t.Errorf("sample_ratio = %+v, want none", details.SampleRatio)
+				}
+				if !strings.Contains(details.SampleRatioMissing, tt.wantLog) {
+					t.Errorf("sample_ratio_missing_reason = %q, want %q", details.SampleRatioMissing, tt.wantLog)
+				}
 			}
 		})
 	}
