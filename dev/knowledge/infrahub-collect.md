@@ -85,7 +85,7 @@ Flow: one TraceQL search `{ traceDuration > <min> }` with `limit=10000` (`traces
 
 The filter (`collect_traces_filter.go`) is an allow-list read from the embedded `traces_attributes.json`: resource keys, keys by span name, and keys by span kind. The same file lists the keys removed on purpose. Decoding into narrow OTLP structs drops everything else (events, links, `status.message`, scopes). Tempo returns IDs in base64, which an OTLP HTTP receiver rejects (`400 length mismatch`), so the filter converts the trace, span and parent span IDs to lowercase hex; the written files then load into another Tempo with `POST /v1/traces`.
 
-With `INFRAHUB_TRACES_API_TOKEN`, the collector also reads `GET /api/troubleshooting/trace-sample-ratio` inside `infrahub-server` (Infrahub 1.12+). The token goes on the stdin of the command (`stdinExecer` → `ExecStdinContext`, a time-limited collect-only variant of `ExecWritePipe`), not on its command line. The ratio never changes the collector's status; when it is not read, the output says why.
+With `INFRAHUB_TRACES_API_TOKEN`, the collector also reads `GET /api/troubleshooting/trace-sample-ratio` inside `infrahub-server` (Infrahub 1.12+). The token goes on the stdin of the command (`stdinExecer` → `ExecStdinContext`, a time-limited collect-only variant of `ExecWritePipe`), not on its command line. The ratio never changes the collector's status; when it is not read, the output says why and `details.sample_ratio_missing_reason` records the same reason, so support can tell a missing token from a rejected one.
 
 ## Manifest (`bundle_information.json`)
 

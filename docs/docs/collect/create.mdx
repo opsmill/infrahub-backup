@@ -281,7 +281,7 @@ export INFRAHUB_TRACES_API_TOKEN=<token>
 infrahub-collect create --include-traces
 ```
 
-Without the variable, the collector asks for the token in a terminal; leave the answer empty to skip. If the slowness can be reproduced, a super admin can raise the ratio for a limited time with `PUT /api/troubleshooting/trace-sample-ratio` before reproducing it, and remove the temporary ratio with `DELETE` on the same endpoint after the bundle is created.
+Without the variable, the collector asks for the token in a terminal; leave the answer empty to skip. When the ratio is not read, the `traces` entry of `bundle_information.json` has no `sample_ratio`, and `sample_ratio_missing_reason` says why, for example "no API token given" or "the API token was rejected". If the slowness can be reproduced, a super admin can raise the ratio for a limited time with `PUT /api/troubleshooting/trace-sample-ratio` before reproducing it, and remove the temporary ratio with `DELETE` on the same endpoint after the bundle is created.
 
 :::note
 Tempo can take about a minute before a new trace appears in its search. If you create the bundle right after the slowness, wait a minute first.
